@@ -74,10 +74,10 @@ class _OrderMetricsState extends State<OrderMetrics> {
             BlocBuilder<MetricsBloc, MetricsState>(
             bloc: _metricsBloc,
             builder: (context, state) => IconButton(
-              tooltip: 'Descargar resumen (CSV)',
+              tooltip: 'Descargar resumen (Excel)',
               icon: const Icon(Icons.download_outlined),
               onPressed: state is MetricsLoadedState
-                  ? () => _exportCsv(state)
+                  ? () => _exportXlsx(state)
                   : null,
             ),
           ),
@@ -359,12 +359,12 @@ class _OrderMetricsState extends State<OrderMetrics> {
     }
   }
 
-  /// Guarda el resumen de la tabla (y el de la búsqueda tabú, si lo hay) en
-  /// un CSV en Descargas y avisa dónde quedó.
-  Future<void> _exportCsv(MetricsLoadedState state) async {
+  /// Guarda la tabla de métricas (y el resumen de la búsqueda tabú, si lo
+  /// hay) en un Excel en Descargas y avisa dónde quedó.
+  Future<void> _exportXlsx(MetricsLoadedState state) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final file = await saveMetricsCsv(
+      final file = await saveMetricsXlsx(
         orderId: widget.orderId,
         environmentName: _ganttBloc.state.enviroment?.name,
         ruleNames: state.ruleNames,

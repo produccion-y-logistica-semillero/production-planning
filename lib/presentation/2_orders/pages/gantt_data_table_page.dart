@@ -27,13 +27,14 @@ class GanttDataTablePage extends StatelessWidget {
         backgroundColor: colorScheme.surface,
         elevation: 0,
         actions: [
-          // Descargar la tabla de operaciones: solo con un horario cargado.
+          // Descargar el detalle en Excel (una hoja por pestaña): solo con un
+          // horario cargado.
           BlocBuilder<GanttBloc, GanttState>(
             builder: (context, state) => IconButton(
-              tooltip: 'Descargar operaciones (CSV)',
+              tooltip: 'Descargar detalle (Excel)',
               icon: const Icon(Icons.download_outlined),
               onPressed: state is GanttPlanningSuccess
-                  ? () => _exportCsv(context, state)
+                  ? () => _exportXlsx(context, state)
                   : null,
             ),
           ),
@@ -125,7 +126,7 @@ class GanttDataTablePage extends StatelessWidget {
   }
 
   /// Nombre del algoritmo que se está mostrando (el mismo que va en la
-  /// tarjeta de arriba y en el CSV).
+  /// tarjeta de arriba y en el Excel).
   String _selectedRuleName(GanttState state) {
     final rules = state.enviroment?.rules;
     if (rules == null || rules.isEmpty) {
@@ -140,13 +141,14 @@ class GanttDataTablePage extends StatelessWidget {
     return matchingRule.value2.toString();
   }
 
-  /// Guarda la tabla de operaciones (las mismas filas, en el mismo orden)
-  /// en un CSV en Descargas y avisa dónde quedó.
-  Future<void> _exportCsv(
+  /// Guarda el detalle en un Excel en Descargas, con una hoja por pestaña
+  /// (Operaciones, Máquinas y estaciones, Cumplimiento de jobs), y avisa
+  /// dónde quedó.
+  Future<void> _exportXlsx(
       BuildContext context, GanttPlanningSuccess state) async {
     final messenger = ScaffoldMessenger.of(context);
     try {
-      final file = await saveScheduleCsv(
+      final file = await saveScheduleXlsx(
         orderId: orderId,
         ruleName: _selectedRuleName(state),
         machineCount: state.planningMachines.length,
@@ -154,9 +156,10 @@ class GanttDataTablePage extends StatelessWidget {
           for (final row in _buildTaskRows(state.planningMachines))
             (machineName: row.machineName, task: row.task),
         ],
+        metrics: state.metrics,
       );
       messenger.showSnackBar(SnackBar(
-        content: Text('Operaciones guardadas en ${file.path}'),
+        content: Text('Detalle guardado en ${file.path}'),
         duration: const Duration(seconds: 6),
       ));
     } catch (e) {

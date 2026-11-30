@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:production_planning/entities/metrics.dart';
 import 'package:production_planning/entities/tabu_params.dart';
+import 'package:production_planning/presentation/2_orders/widgets/low_order/tabu_params_dialog.dart';
 import 'package:production_planning/presentation/2_orders/widgets/low_order/tabu_stats_card.dart';
 import 'package:production_planning/shared/duration_format.dart';
 
@@ -17,11 +18,15 @@ class TabuAnalysis extends StatelessWidget {
   /// Parámetros con que se corrió la búsqueda; null = valores por defecto.
   final TabuParams? params;
 
+  /// Ambiente de la orden: decide cómo se nombran los parámetros.
+  final String? environmentName;
+
   const TabuAnalysis({
     super.key,
     required this.ruleNames,
     required this.metrics,
     this.params,
+    this.environmentName,
   });
 
   static bool isTabu(String ruleName) => ruleName.toUpperCase() == 'TABU';
@@ -64,7 +69,11 @@ class TabuAnalysis extends StatelessWidget {
               ),
               ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 400),
-                child: _ParamsCard(params: params ?? const TabuParams()),
+                child: _ParamsCard(
+                  params: params ?? const TabuParams(),
+                  insertSwap: tabuUsesInsertSwap(environmentName),
+                  showRandomStart: tabuUsesRandomStart(environmentName),
+                ),
               ),
             ],
           ),
@@ -111,7 +120,17 @@ class _NoStatsNotice extends StatelessWidget {
 
 class _ParamsCard extends StatelessWidget {
   final TabuParams params;
-  const _ParamsCard({required this.params});
+
+  /// Flexible Flow Shop: ramas insert y swap; sin destinos.
+  final bool insertSwap;
+
+  /// Solo donde el algoritmo implementa el arranque aleatorio.
+  final bool showRandomStart;
+  const _ParamsCard({
+    required this.params,
+    this.insertSwap = false,
+    this.showRandomStart = false,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -120,12 +139,18 @@ class _ParamsCard extends StatelessWidget {
         (params.timeBudgetMs / 1000).toStringAsFixed(1).replaceAll('.', ',');
     final rows = <(String, String)>[
       ('Iteraciones máximas', '${params.maxIterations}'),
-      ('Intentos intra-máquina', '${params.intraAttempts}'),
-      ('Muestra inter-máquina', '${params.interJobSamples}'),
-      ('Destinos por job', '${params.maxDestinations}'),
+      if (insertSwap) ...[
+        ('Trabajos a reinsertar (insert)', '${params.interJobSamples}'),
+        ('Pares a intercambiar (swap)', '${params.intraAttempts}'),
+      ] else ...[
+        ('Intentos intra-máquina', '${params.intraAttempts}'),
+        ('Muestra inter-máquina', '${params.interJobSamples}'),
+        ('Destinos por job', '${params.maxDestinations}'),
+      ],
       ('Presupuesto de tiempo', '$seconds s'),
       ('Semilla', '${params.seed}'),
-      ('Arranque', params.randomStart ? 'Aleatorio' : 'Mejor semilla'),
+      if (showRandomStart)
+        ('Arranque', params.randomStart ? 'Aleatorio' : 'Mejor semilla'),
     ];
     return Card(
       margin: EdgeInsets.zero,

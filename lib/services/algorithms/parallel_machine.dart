@@ -88,7 +88,15 @@ class _TabuCost {
   /// Flujo total Σ (Cj − rj) en minutos. Rompe los empates de [value].
   final int flow;
 
-  const _TabuCost(this.value, this.flow);
+  /// Fin de la última tarea, en minutos desde startDate (Cmax de la máquina;
+  /// en la solución, el Cmax global). Lo usa la ociosidad.
+  final int end;
+
+  /// Minutos ocupados (proceso + alistamiento). Lo usa la ociosidad.
+  final int busy;
+
+  const _TabuCost(this.value, this.flow, {this.end = 0, this.busy = 0});
+
 
   int compareTo(_TabuCost other) => value != other.value
       ? value.compareTo(other.value)
@@ -100,7 +108,10 @@ class _TabuCost {
 
   @override
   String toString() => '$value (flujo $flow min)';
+
 }
+
+const int _kNoLateness = -(1 << 40);
 
 
 
@@ -818,28 +829,52 @@ class ParallelMachine {
     return schedule.completionTime; // horario real de terminacion 
   }
 
-  // Mejor solucion 
-  List<List<ParallelInput>> _seedSolutions() {
+  // Semillas ESTÁTICAS según la función objetivo (resultado de
+  // test/tabu_seed_rules_benchmark_test.dart). Flujo y makespan no llevan:
+  // sus versiones dinámicas les ganaron siempre. El orden recibido no va
+  // aquí: tabuSearchRule lo evalúa siempre como línea base.
+  List<List<ParallelInput>> _seedSolutions(TabuObjective objective) {
     List<ParallelInput> sortedBy(
         int Function(ParallelInput, ParallelInput) cmp) {
       return List<ParallelInput>.from(inputJobs)..sort(cmp);
     }
 
-    return [
-      sortedBy((a, b) =>
-          _averageProcessingTime(a).compareTo(_averageProcessingTime(b))),
-      sortedBy((a, b) =>
-          _averageProcessingTime(b).compareTo(_averageProcessingTime(a))),
-      sortedBy((a, b) => a.dueDate.compareTo(b.dueDate)),
-      sortedBy((a, b) => a.availableDate.compareTo(b.availableDate)),
-      sortedBy((a, b) => _slack(a).compareTo(_slack(b))),
-      sortedBy((a, b) => _criticalRatio(a).compareTo(_criticalRatio(b))),
-      sortedBy((a, b) =>
-          _atcPriority(b, startDate).compareTo(_atcPriority(a, startDate))),
-      sortedBy((a, b) => calculateWSPT(b).compareTo(calculateWSPT(a))),
-      List<ParallelInput>.from(inputJobs),
-    ];
+    List<ParallelInput> edd() =>
+        sortedBy((a, b) => a.dueDate.compareTo(b.dueDate));
+    List<ParallelInput> spt() => sortedBy((a, b) =>
+        _averageProcessingTime(a).compareTo(_averageProcessingTime(b)));
+    List<ParallelInput> lpt() => sortedBy((a, b) =>
+        _averageProcessingTime(b).compareTo(_averageProcessingTime(a)));
+
+    return switch (objective) {
+      TabuObjective.totalFlow      => [],
+      TabuObjective.makespan       => [],
+      TabuObjective.totalTardiness => [edd()],
+      TabuObjective.tardyJobs      => [edd()],
+      TabuObjective.totalEarliness => [lpt(), spt()],
+      TabuObjective.totalWeightedTardiness => [edd()],
+      TabuObjective.averageTardiness       => [edd()],
+      TabuObjective.maxLateness            => [edd()],
+      TabuObjective.idle                   => [],
+
+    };
   }
+
+  List<DispatchCriterion> _dynamicSeedCriteria(TabuObjective objective) =>
+    switch (objective) {
+      TabuObjective.totalFlow      => [DispatchCriterion.spt, DispatchCriterion.atcs, DispatchCriterion.fifo],
+      TabuObjective.makespan       => [DispatchCriterion.atcs, DispatchCriterion.edd, DispatchCriterion.fifo],
+      TabuObjective.totalTardiness => [DispatchCriterion.edd, DispatchCriterion.ms],
+      TabuObjective.tardyJobs      => [DispatchCriterion.edd, DispatchCriterion.ms],
+      TabuObjective.totalEarliness => [DispatchCriterion.cr],
+      TabuObjective.totalWeightedTardiness => [DispatchCriterion.wspt, DispatchCriterion.atcs, DispatchCriterion.edd],
+      TabuObjective.averageTardiness => [DispatchCriterion.edd, DispatchCriterion.ms],
+      TabuObjective.maxLateness=> [DispatchCriterion.edd, DispatchCriterion.ms],
+      TabuObjective.idle => [DispatchCriterion.atcs, DispatchCriterion.edd, DispatchCriterion.fifo],
+    };
+    
+
+  
 
   // Semillas DINÁMICAS: el reparto por máquina que produce cada regla
   // dinámica (SPT/LPT/EDD/FIFO/WSPT_ADAPTADO, MS, CR, ATCS).
@@ -857,7 +892,8 @@ class ParallelMachine {
   // _machineLastState, _machineContinuousUsage e inputJobs. Todo eso se
   // restaura al terminar (también si lanza una excepción) para que la
   // búsqueda y _commitBestAssignment arranquen de un estado limpio.
-  List<Map<int, List<ParallelInput>>> _dynamicSeedAssignments() {
+  List<Map<int, List<ParallelInput>>> _dynamicSeedAssignments(
+      TabuObjective objective) {
     final List<ParallelInput> savedJobs = List<ParallelInput>.from(inputJobs);
     final Map<int, ParallelInput> jobById = {
       for (final job in savedJobs) job.jobId: job,
@@ -871,7 +907,7 @@ class ParallelMachine {
 
     final List<Map<int, List<ParallelInput>>> seeds = [];
     try {
-      for (final criterion in DispatchCriterion.values) {
+      for (final criterion in _dynamicSeedCriteria(objective)) {
         _runDynamic(criterion);
 
         final Map<int, List<ParallelInput>> assignment = {
@@ -1043,9 +1079,14 @@ class ParallelMachine {
         ..removeAt(k);
       final _TabuCost rest = _machineCost(machineId, without);
       final int flowGain = base.flow - rest.flow;
-      final int valueGain = _objective == TabuObjective.makespan
-          ? (rest.value < base.value ? base.value : 0)
-          : base.value - rest.value;
+      final int valueGain = switch (_objective) {
+        TabuObjective.makespan =>
+          rest.value < base.value ? base.value : 0,
+        TabuObjective.maxLateness =>
+          rest.value < base.value ? base.value - _kNoLateness : 0,
+        TabuObjective.idle => rest.end < base.end ? base.end : 0,
+        _ => base.value - rest.value,
+      };
       gains[sequence[k]] = _TabuCost(valueGain, flowGain);
     }
     return gains;
@@ -1064,46 +1105,77 @@ Duration _totalFlow(Map<int, List<ParallelInput>> assignment) {
 // FUNCION OBJETIVO DEL TABU
 // _machineCost evalua UNA maquina con la misma simulacion de _machineFlow
 // (_simulateMachine) y devuelve el objetivo elegido + el flujo (desempate).
-// _combineCosts junta las maquinas: Σ para flujo, tardanza y retrasados;
-// max para makespan. Por el max, el makespan NO es aditivo: el costo de un
-// vecino ya no puede salir de "current + delta" y se arma con _costWith.
-// ----------------------------------------------------------------------------
 _TabuCost _machineCost(int machineId, List<ParallelInput> sequence) {
   Duration flow = Duration.zero;
   Duration tardiness = Duration.zero;
+  Duration weightedTardiness = Duration.zero;
   Duration earliness = Duration.zero;
+  Duration busy = Duration.zero;
+  int? maxLatenessMinutes;
   int tardyJobs = 0;
   DateTime lastEnd = startDate;
   for (final placement in _simulateMachine(machineId, sequence)) {
     flow += placement.end.difference(placement.job.availableDate); // C_j − r_j
     tardiness += placement.delay; // max(0, C_j − d_j)
+    weightedTardiness += placement.delay * placement.job.priority; // w_j·T_j
     if (placement.delay > Duration.zero) tardyJobs++; // U_j
     if (placement.end.isAfter(lastEnd)) lastEnd = placement.end; // C_max
     final early = placement.job.dueDate.difference(placement.end);
     if (early > Duration.zero) earliness += early; // max(0, d_j − C_j)
+    final int lateness =
+        placement.end.difference(placement.job.dueDate).inMinutes; // L_j
+    if (maxLatenessMinutes == null || lateness > maxLatenessMinutes) {
+      maxLatenessMinutes = lateness;
+    }
+    // Ocupación = proceso + alistamiento (como getMetricts); las pausas no cuentan.
+    busy += placement.schedule.totalProcessingDuration;
+    for (final s in placement.setupSegments) {
+      busy += s.duration;
+    }
   }
   final int flowMinutes = flow.inMinutes;
+  final int endMinutes = lastEnd.difference(startDate).inMinutes;
+  final int busyMinutes = busy.inMinutes;
   final int value = switch (_objective) {
     TabuObjective.totalFlow => flowMinutes,
-    TabuObjective.makespan => lastEnd.difference(startDate).inMinutes,
+    TabuObjective.makespan => endMinutes,
     TabuObjective.totalTardiness => tardiness.inMinutes,
     TabuObjective.tardyJobs => tardyJobs,
     TabuObjective.totalEarliness => earliness.inMinutes,
+    TabuObjective.totalWeightedTardiness => weightedTardiness.inMinutes,
+    TabuObjective.averageTardiness => tardiness.inMinutes, // /n al reportar
+    TabuObjective.maxLateness => maxLatenessMinutes ?? _kNoLateness,
+    TabuObjective.idle => endMinutes - busyMinutes, // _combineCosts la rehace
   };
-  return _TabuCost(value, flowMinutes);
+  return _TabuCost(value, flowMinutes, end: endMinutes, busy: busyMinutes);
 }
 
-/// Costo de la solucion a partir del costo de cada maquina.
 _TabuCost _combineCosts(Iterable<_TabuCost> perMachine) {
-  final bool useMax = _objective == TabuObjective.makespan;
-  int value = 0;
+  final bool useMax = _objective == TabuObjective.makespan ||
+      _objective == TabuObjective.maxLateness;
+  int value = _objective == TabuObjective.maxLateness ? _kNoLateness : 0;
   int flow = 0;
+  int end = 0;
+  int busy = 0;
+  int machineCount = 0;
   for (final cost in perMachine) {
     value = useMax ? max(value, cost.value) : value + cost.value;
     flow += cost.flow;
+    end = max(end, cost.end);
+    busy += cost.busy;
+    machineCount++;
   }
-  return _TabuCost(value, flow);
+  if (_objective == TabuObjective.idle) {
+    value = machineCount * end - busy;
+  }
+  return _TabuCost(value, flow, end: end, busy: busy);
 }
+
+/// Valor que ve el usuario: la tardanza promedio se divide entre n aquí.
+int _reportedValue(_TabuCost cost) =>
+    _objective == TabuObjective.averageTardiness && inputJobs.isNotEmpty
+        ? (cost.value / inputJobs.length).round()
+        : cost.value;
 
 /// Costo exacto de una asignacion completa (simula todas las maquinas).
 _TabuCost _totalCost(Map<int, List<ParallelInput>> assignment) =>
@@ -1260,18 +1332,6 @@ bool _sameOrder(List<ParallelInput> a, List<ParallelInput> b) {
 // ----------------------------------------------------------------------------
 
 
-
-
-//Primera mejora No busca obligatoriamente el mejor movimiento posible.Busca el primer movimiento válido que mejore la solución actual.
-// ----------------------------------------------------------------------------
-// RAMA INTRA-MÁQUINA — estrategia de primera mejora.
-// Reubica un job dentro de la misma máquina y se detiene en el primer
-// movimiento admisible que mejore el F(current) actual.
-// ----------------------------------------------------------------------------
-
-
-
-
 //Primera mejora No busca obligatoriamente el mejor movimiento posible.Busca el primer movimiento válido que mejore la solución actual.
 _TabuCandidate? _bestIntraMove({
   required Map<int, List<ParallelInput>> assignment, // trabajos de cada maquina 
@@ -1379,13 +1439,6 @@ _TabuCandidate? _bestIntraMove({
 // todos los k+1 huecos de inserción. Se queda con el mejor candidato
 // admisible; si todos están vetados, aplica la aspiración de "todo es tabú".
 // ----------------------------------------------------------------------------
-// ----------------------------------------------------------------------------
-// RAMA INTER-MÁQUINA — estrategia de mejor mejora.
-// Saca un job de su máquina origen, prueba las máquinas destino elegibles
-// ordenadas por apalancamiento (menor carga primero) y, para cada una,
-// todos los k+1 huecos de inserción. Se queda con el mejor candidato
-// admisible; si todos están vetados, aplica la aspiración de "todo es tabú".
-// ----------------------------------------------------------------------------
 _TabuCandidate? _bestInterMove({
   required Map<int, List<ParallelInput>> assignment,
   required Map<int, _TabuCost> costCache, // costo de las maquinas previas 
@@ -1420,9 +1473,11 @@ _TabuCandidate? _bestInterMove({
     final _TabuCost newCostFrom = _machineCost(machineFrom, without); // calcula el costo de la maquina 
 
     // Carga del destino: con makespan su C_max (value); con los demás objetivos, su flujo.
-    int load(int m) => _objective == TabuObjective.makespan
-        ? (costCache[m]?.value ?? 0)
-        : (costCache[m]?.flow ?? 0);
+    int load(int m) => switch (_objective) {
+          TabuObjective.makespan => costCache[m]?.value ?? 0,
+          TabuObjective.idle => costCache[m]?.end ?? 0,
+          _ => costCache[m]?.flow ?? 0,
+        };
     final eligible = job.durationsInMachines.keys.where((m) => m != machineFrom && assignment.containsKey(m)).toList()..sort((a, b) => load(a)
           .compareTo(load(b))); // apalancamiento: máquinas destino elegibles, menos cargadas primero
 
@@ -1478,9 +1533,6 @@ _TabuCandidate? _bestInterMove({
 // ----------------------------------------------------------------------------
 // BUCLE PRINCIPAL
 // ----------------------------------------------------------------------------
-// ----------------------------------------------------------------------------
-// BUCLE PRINCIPAL
-// ----------------------------------------------------------------------------
 void tabuSearchRule({TabuParams params = const TabuParams()}){ // busacr hasta 4 segundos 
   if (inputJobs.length < 2) {
     _clearSchedule();
@@ -1527,7 +1579,7 @@ void tabuSearchRule({TabuParams params = const TabuParams()}){ // busacr hasta 4
   Map<int, List<ParallelInput>> seedAssignment = _greedyAssign(inputJobs);
   _TabuCost seedCost = _totalCost(seedAssignment);
 
-  for (final seedSequence in _seedSolutions()) {
+  for (final seedSequence in _seedSolutions(_objective)) {
     final candidateAssignment = _greedyAssign(seedSequence);
     final candidateCost = _totalCost(candidateAssignment);
     if (candidateCost < seedCost) {
@@ -1540,7 +1592,7 @@ void tabuSearchRule({TabuParams params = const TabuParams()}){ // busacr hasta 4
   // reproduce. Se miden con el mismo _totalCost, así TABU nunca arranca peor
   // que la mejor regla dinámica en el objetivo elegido.
   final int seededJobs = _assignedJobs(seedAssignment);
-  for (final candidateAssignment in _dynamicSeedAssignments()) {
+  for (final candidateAssignment in _dynamicSeedAssignments(_objective)) {
     // Una semilla que coloca menos trabajos tendría menos flujo solo por
     // eso: no es comparable, se descarta.
     if (_assignedJobs(candidateAssignment) != seededJobs) continue;
@@ -1761,14 +1813,11 @@ void tabuSearchRule({TabuParams params = const TabuParams()}){ // busacr hasta 4
     elapsedMs: watch.elapsedMilliseconds,
     timeBudgetMs: timeBudgetMs,
     objective: _objective,
-    initialValue: initialCost.value,
-    bestValue: bestCost.value,
+    initialValue: _reportedValue(initialCost),
+    bestValue: _reportedValue(bestCost),
     stoppedByTime: iter < maxIterations,
   );
-  final String mejora = initialCost.value == 0
-      ? '0.0'
-      : ((initialCost.value - bestCost.value) * 100 / initialCost.value)
-          .toStringAsFixed(1);
+  final String mejora = tabuStats!.improvementPercent.toStringAsFixed(1);
   print('[TABU parallel intra/inter] n=$n · iteraciones=$iter · '
       'semillas ${setupWatch.elapsedMilliseconds} ms · '
       'busqueda ${watch.elapsedMilliseconds} ms');
@@ -1778,7 +1827,7 @@ void tabuSearchRule({TabuParams params = const TabuParams()}){ // busacr hasta 4
   print('Randomizacion Activada: $randomStart');
 
   print('[TABU parallel intra/inter] ${_objective.label}: '
-      '${initialCost.value} → ${bestCost.value} ${_objective.unit} '
+      '${_reportedValue(initialCost)} → ${_reportedValue(bestCost)} ${_objective.unit} '
       '($mejora% de mejora) · flujo total: ${initialCost.flow} → '
       '${bestCost.flow} min');
 }

@@ -16,6 +16,7 @@ import 'package:production_planning/presentation/2_orders/widgets/low_order/tabu
 import 'package:production_planning/presentation/2_orders/widgets/metrics/metrics_dashboard.dart';
 import 'package:production_planning/presentation/2_orders/widgets/metrics/metrics_table.dart';
 import 'package:production_planning/presentation/2_orders/widgets/metrics/tabu_analysis.dart';
+import 'package:production_planning/presentation/2_orders/widgets/metrics/metrics_export.dart';
 
 class OrderMetrics extends StatefulWidget {
   final int orderId;
@@ -69,8 +70,18 @@ class _OrderMetricsState extends State<OrderMetrics> {
         ),
         backgroundColor: colorScheme.surface,
         elevation: 0,
-        actions: const [
-          NotationButton(
+        actions: [
+            BlocBuilder<MetricsBloc, MetricsState>(
+            bloc: _metricsBloc,
+            builder: (context, state) => IconButton(
+              tooltip: 'Descargar resumen (CSV)',
+              icon: const Icon(Icons.download_outlined),
+              onPressed: state is MetricsLoadedState
+                  ? () => _exportCsv(state)
+                  : null,
+            ),
+          ),
+          const NotationButton(
             notationContext: NotationContext.metrics,
             title: 'Notación: indicadores y funciones objetivo',
           ),
@@ -324,6 +335,7 @@ class _OrderMetricsState extends State<OrderMetrics> {
   /// Carga el Gantt con el MISMO horario que produjo la fila de la tabla, en
   /// lugar de volver a planificar (TABU para por reloj y daría otro horario).
   /// Si por algo no hay horario guardado para esa fila, planifica como antes.
+  /// 
   void _loadGanttFor(int originalIndex) {
     final bool hasSchedule = originalIndex >= 0 &&
         originalIndex < _loadedSchedules.length &&
@@ -344,6 +356,28 @@ class _OrderMetricsState extends State<OrderMetrics> {
         originalIndex,
         params: widget.params,
       );
+    }
+  }
+
+  /// Guarda el resumen de la tabla (y el de la búsqueda tabú, si lo hay) en
+  /// un CSV en Descargas y avisa dónde quedó.
+  Future<void> _exportCsv(MetricsLoadedState state) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final file = await saveMetricsCsv(
+        orderId: widget.orderId,
+        environmentName: _ganttBloc.state.enviroment?.name,
+        ruleNames: state.ruleNames,
+        metrics: state.metrics,
+      );
+      messenger.showSnackBar(SnackBar(
+        content: Text('Resumen guardado en ${file.path}'),
+        duration: const Duration(seconds: 6),
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('No se pudo guardar el resumen: $e'),
+      ));
     }
   }
 

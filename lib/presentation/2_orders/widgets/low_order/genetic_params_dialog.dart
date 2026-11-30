@@ -143,7 +143,7 @@ class _GeneticParamsDialogState extends State<GeneticParamsDialog> {
             isExpanded: true,
             isDense: true,
             items: [
-              for (final objective in ScheduleObjective.values)
+              for (final objective in ScheduleObjective.classic)
                 DropdownMenuItem<ScheduleObjective>(
                   value: objective,
                   child: Text('${objective.label}  ·  ${objective.formula}'),

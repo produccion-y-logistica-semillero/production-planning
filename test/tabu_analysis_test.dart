@@ -36,7 +36,7 @@ void main() {
     iterations: 100,
     maxIterations: 100,
     elapsedMs: 1200,
-    timeBudgetMs: 4000,
+    timeBudgetMs: 1500,
     objective: TabuObjective.totalFlow,
     initialValue: 800,
     bestValue: 760,

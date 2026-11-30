@@ -1073,7 +1073,7 @@ class OpenShop {
       // candidate at all — same policy as selectNext in dynamic_dispatch.dart.
       SchedulingHorizonException? pricingFailure;
 
-      // Recopilar todas las operaciones candidatas (no completadas)
+      // Recopilar todas las operaciones candidatas (no completadas)y
       for (var job in inputJobs) {
         final completed = completedOperations[job.jobId]!;
         final compTimes = taskCompletionTimes[job.jobId]!;
@@ -1328,6 +1328,14 @@ class OpenShop {
     final _OpenShopTabuContext ctx = _buildTabuContext(objective);
     final int opCount = ctx.ops.length;
 
+    // Tardanza promedio se busca como Σ Tj (mismo orden entre horarios, sin
+    // redondear en cada vecino) y solo se divide entre n al mostrarla.
+    final int jobCount = inputJobs.length;
+    int reported(_OpenShopTabuCost cost) =>
+        objective == TabuObjective.averageTardiness && jobCount > 0
+            ? (cost.value / jobCount).round()
+            : cost.value;
+
     // Llegan desde la interfaz; se acotan igual que en máquinas paralelas.
     final int maxIterations = params.maxIterations.clamp(1, 100000);
     final int intraAttempts = params.intraAttempts.clamp(1, 100000);
@@ -1344,7 +1352,9 @@ class OpenShop {
     // ── Semillas: correr cada regla non-delay (_resetSchedule + _scheduleBy) ─
     // Orden fijo: si dos semillas empatan en valor y en flujo, gana la que
     // aparece primero. MWR y LWR entran porque son las reglas clásicas del
-    // open shop (trabajo restante del job).
+    // open shop (trabajo restante del job). Solo corren las que
+    // _seedPlanFor elige para el objetivo.
+    final Set<String> plan = _seedPlanFor(objective);
     final Map<String, void Function()> seeds = {
       'SPT': scheduleOpenShopSPT,
       'LPT': scheduleOpenShopLPT,
@@ -1356,7 +1366,7 @@ class OpenShop {
       'ATCS': scheduleOpenShopATCS,
       'MWR': scheduleOpenShopMWR,
       'LWR': scheduleOpenShopLWR,
-    };
+    }..removeWhere((name, _) => !plan.contains(name));
 
     _OpenShopTabuSolution? seedBest;
     String? seedBestName;
@@ -1406,9 +1416,9 @@ class OpenShop {
       }
       final String mismatch = candidate.cost.compareTo(ruleCost) == 0
           ? ''
-          : ' · AVISO: la regla daba ${ruleCost.value}';
+          : ' · AVISO: la regla daba ${reported(ruleCost)}';
       print('[TABU OS semilla $seedNumber] regla=${seed.key} · '
-          '${objective.label}=${candidate.cost.value} ${objective.unit} '
+          '${objective.label}=${reported(candidate.cost)} ${objective.unit} '
           '(flujo ${candidate.cost.flow} min)$mismatch');
       if (seedBest == null || candidate.cost < seedBest.cost) {
         seedBest = candidate;
@@ -1430,8 +1440,8 @@ class OpenShop {
         elapsedMs: 0,
         timeBudgetMs: timeBudgetMs,
         objective: objective,
-        initialValue: ruleBestCost!.value,
-        bestValue: ruleBestCost.value,
+        initialValue: reported(ruleBestCost!),
+        bestValue: reported(ruleBestCost),
         stoppedByTime: false,
       );
       print('[TABU OS] ninguna semilla completa: se deja $ruleBestName');
@@ -1440,6 +1450,44 @@ class OpenShop {
 
     // ── Mejor semilla: current = best, con sus checkpoints ─────────────────
     _OpenShopTabuSolution best = seedBest;
+
+    // Las semillas se calculan siempre (quedan en el log como referencia).
+    // Con randomStart, current y best arrancan en un (MA, π) al azar, igual
+    // que en máquinas paralelas, FFS y FJSP: el "% de mejora" se mide contra
+    // él.
+    //   π  = las operaciones barajadas y luego reordenadas lo mínimo para
+    //        respetar el grafo de los jobs con dependencies
+    //        (_respectPrecedence). En un job libre el orden barajado ES su
+    //        ruta: open shop puro.
+    //   MA = para cada operación, una máquina al azar de SU estación.
+    // Random(seed + 1), aparte del de la búsqueda: misma seed → mismo
+    // (MA, π), reproducible para la sustentación.
+    if (params.randomStart) {
+      final Random startRandom = Random(params.seed + 1);
+      final List<int> shuffled = List<int>.generate(opCount, (k) => k)
+        ..shuffle(startRandom);
+      final List<int> randomPi = _respectPrecedence(ctx, shuffled);
+      final List<int> randomMa = [
+        for (final _OpenShopOp op in ctx.ops)
+          op.durations.keys
+              .elementAt(startRandom.nextInt(op.durations.length)),
+      ];
+      final _OpenShopTabuSolution randomSolution =
+          _OpenShopTabuSolution.empty(opCount);
+      try {
+        randomSolution.cost =
+            _decode(ctx, randomSolution, randomPi, randomMa, 0, save: true);
+        best = randomSolution;
+        seedBestName = 'ALEATORIA';
+        print('[TABU OS] arranque aleatorio · '
+            '${objective.label}=${reported(randomSolution.cost)} '
+            '${objective.unit} (flujo ${randomSolution.cost.flow} min)');
+      } on SchedulingHorizonException {
+        print('[TABU OS] el (MA, π) aleatorio no cabe en el calendario; '
+            'arranca desde la mejor semilla');
+      }
+    }
+
     _OpenShopTabuSolution current = best.copy();
     final _OpenShopTabuCost initialCost = best.cost;
 
@@ -1582,23 +1630,35 @@ class OpenShop {
       elapsedMs: watch.elapsedMilliseconds,
       timeBudgetMs: timeBudgetMs,
       objective: objective,
-      initialValue: initialCost.value,
-      bestValue: best.cost.value,
+      initialValue: reported(initialCost),
+      bestValue: reported(best.cost),
       stoppedByTime: opCount > 1 && iter < maxIterations,
     );
-    final String mejora = initialCost.value == 0
-        ? '0.0'
-        : ((initialCost.value - best.cost.value) * 100 / initialCost.value)
-            .toStringAsFixed(1);
+    // improvementPercent divide entre |inicial|: sirve también para Lmax < 0.
+    final String mejora = tabuStats!.improvementPercent.toStringAsFixed(1);
     print('[TABU OS] jobs=${inputJobs.length} · operaciones=$opCount · '
         'libres=${ctx.freeJob.where((free) => free).length} · '
-        'semilla ganadora=$seedBestName · iteraciones=$iter/$maxIterations · '
+        'semilla ganadora=$seedBestName · semillas evaluadas=${seeds.length} · '
+        'arranque aleatorio=${params.randomStart} · '
+        'iteraciones=$iter/$maxIterations · '
         'semillas ${setupWatch.elapsedMilliseconds} ms · '
         'busqueda ${watch.elapsedMilliseconds} ms');
-    print('[TABU OS] ${objective.label}: ${initialCost.value} → '
-        '${best.cost.value} ${objective.unit} ($mejora% de mejora) · '
+    print('[TABU OS] ${objective.label}: ${reported(initialCost)} → '
+        '${reported(best.cost)} ${objective.unit} ($mejora% de mejora) · '
         'flujo total: ${initialCost.flow} → ${best.cost.flow} min');
   }
+
+
+  Set<String> _seedPlanFor(TabuObjective objective) => switch (objective) {
+        TabuObjective.totalFlow => {'SPT', 'LWR', 'ATCS'},
+        TabuObjective.makespan || TabuObjective.idle => {'MWR', 'SPT', 'FIFO'},
+        TabuObjective.totalTardiness ||
+        TabuObjective.averageTardiness => {'ATCS', 'EDD', 'SPT'},
+        TabuObjective.totalWeightedTardiness => {'WSPT', 'ATCS', 'EDD'},
+        TabuObjective.tardyJobs => {'LWR', 'EDD', 'SPT', 'ATCS'},
+        TabuObjective.maxLateness => {'MS', 'EDD', 'ATCS'},
+        TabuObjective.totalEarliness => {'CR', 'MS', 'MWR'},
+      };
 
   /// Deja el horario como estaba al terminar el constructor y antes de
   /// correr cualquier regla, para que cada semilla del TABU arranque del
@@ -1623,29 +1683,62 @@ class OpenShop {
     Map<int, DateTime> releaseByJob, [
     List<OpenShopOutput>? schedule,
   ]) {
+    // w_j = prioridad del job, igual que en Parallel, FFS y FJSP.
+    final Map<int, int> weightByJob = {
+      for (final job in inputJobs) job.jobId: job.priority,
+    };
     Duration flow = Duration.zero;
     Duration tardiness = Duration.zero;
+    Duration weightedTardiness = Duration.zero;
     Duration earliness = Duration.zero;
+    Duration busy = Duration.zero;
+    int? maxLatenessMinutes;
     int tardyJobs = 0;
     DateTime lastEnd = startDate;
     for (final out in schedule ?? output) {
       final DateTime release = releaseByJob[out.jobId] ?? startDate;
       flow += out.endTime.difference(release); // C_j − r_j
       if (out.endTime.isAfter(out.dueDate)) {
-        tardiness += out.endTime.difference(out.dueDate); // max(0, C_j − d_j)
+        final Duration late = out.endTime.difference(out.dueDate);
+        tardiness += late; // max(0, C_j − d_j)
+        weightedTardiness += late * (weightByJob[out.jobId] ?? 1); // w_j·T_j
         tardyJobs++; // U_j
       } else {
         earliness += out.dueDate.difference(out.endTime); // max(0, d_j − C_j)
       }
+      final int lateness =
+          out.endTime.difference(out.dueDate).inMinutes; // L_j = C_j − d_j
+      if (maxLatenessMinutes == null || lateness > maxLatenessMinutes) {
+        maxLatenessMinutes = lateness;
+      }
       if (out.endTime.isAfter(lastEnd)) lastEnd = out.endTime; // C_max
+      // Ocupación de las máquinas: proceso + setup de cada operación.
+      for (final segments in out.segmentsByTask.values) {
+        for (final seg in segments) {
+          busy += seg.duration;
+        }
+      }
+      for (final segments in out.setupSegmentsByTask.values) {
+        for (final seg in segments) {
+          busy += seg.duration;
+        }
+      }
     }
     final int flowMinutes = flow.inMinutes;
+    final int cmaxMinutes = lastEnd.difference(startDate).inMinutes;
     final int value = switch (objective) {
       TabuObjective.totalFlow => flowMinutes,
-      TabuObjective.makespan => lastEnd.difference(startDate).inMinutes,
+      TabuObjective.makespan => cmaxMinutes,
       TabuObjective.totalTardiness => tardiness.inMinutes,
       TabuObjective.tardyJobs => tardyJobs,
       TabuObjective.totalEarliness => earliness.inMinutes,
+      TabuObjective.totalWeightedTardiness => weightedTardiness.inMinutes,
+      // Se busca con Σ Tj; tabuSearchRule divide entre n al reportar.
+      TabuObjective.averageTardiness => tardiness.inMinutes,
+      TabuObjective.maxLateness => maxLatenessMinutes ?? 0,
+      // m · Cmax − Σ ocupación, con m = todas las máquinas de la orden.
+      TabuObjective.idle =>
+        machinesAvailability.length * cmaxMinutes - busy.inMinutes,
     };
     return _OpenShopTabuCost(value, flowMinutes);
   }
@@ -2119,6 +2212,16 @@ class OpenShop {
     final List<int> ma = current.ma;
 
     // ── Elegir u por apalancamiento: aporte del job al objetivo ──
+    // Lmax: el aporte de un job es Lj − min Lj (≥ 0), así el job que fija
+    // el máximo es el de mayor apalancamiento.
+    final int minLateness = current.schedule.isEmpty
+        ? 0
+        : current.schedule
+            .map((o) => o.endTime.difference(o.dueDate).inMinutes)
+            .reduce(min);
+    final Map<int, int> priorityByJob = {
+      for (final job in inputJobs) job.jobId: job.priority,
+    };
     final Map<int, (int, int)> weightByJob = {};
     for (final out in current.schedule) {
       final DateTime release = ctx.releaseByJob[out.jobId] ?? startDate;
@@ -2126,12 +2229,22 @@ class OpenShop {
       final bool late = out.endTime.isAfter(out.dueDate);
       final int contribution = switch (ctx.objective) {
         TabuObjective.totalFlow => flow,
-        TabuObjective.makespan => out.endTime.difference(startDate).inMinutes,
-        TabuObjective.totalTardiness =>
+        // Ociosidad = m·Cmax − ocupación: se mueve como el makespan.
+        TabuObjective.makespan ||
+        TabuObjective.idle =>
+          out.endTime.difference(startDate).inMinutes,
+        TabuObjective.totalTardiness ||
+        TabuObjective.averageTardiness =>
           late ? out.endTime.difference(out.dueDate).inMinutes : 0,
+        TabuObjective.totalWeightedTardiness => late
+            ? out.endTime.difference(out.dueDate).inMinutes *
+                (priorityByJob[out.jobId] ?? 1)
+            : 0,
         TabuObjective.tardyJobs => late ? 1 : 0,
         TabuObjective.totalEarliness =>
           late ? 0 : out.dueDate.difference(out.endTime).inMinutes,
+        TabuObjective.maxLateness =>
+          out.endTime.difference(out.dueDate).inMinutes - minLateness,
       };
       weightByJob[out.jobId] = (contribution, flow);
     }

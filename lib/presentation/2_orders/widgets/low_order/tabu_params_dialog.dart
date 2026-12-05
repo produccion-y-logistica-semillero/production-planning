@@ -3,39 +3,52 @@ import 'package:flutter/services.dart';
 import 'package:production_planning/entities/tabu_objective.dart';
 import 'package:production_planning/entities/tabu_params.dart';
 
-/// true si el TABU de [environmentName] es el de Flexible Flow Shop: una
-/// permutación de trabajos con dos ramas, insert y swap. Ahí intraAttempts
-/// es el número de pares de la rama swap e interJobSamples el número de
-/// trabajos de la rama insert; maxDestinations no se usa (la máquina la
-/// elige el decodificador).
-bool tabuUsesInsertSwap(String? environmentName) =>
-    (environmentName ?? '').toUpperCase() == 'FLEXIBLE FLOW SHOP';
+/// true si el TABU de [environmentName] busca sobre una permutación de
+/// trabajos con dos ramas, insert y swap (Single Machine, Flow Shop y
+/// Flexible Flow Shop). Ahí intraAttempts es el número de pares de la rama
+/// swap e interJobSamples el número de trabajos de la rama insert;
+/// maxDestinations no se usa (no hay máquina destino que elegir; en
+/// Flexible Flow Shop la elige el decodificador).
+bool tabuUsesInsertSwap(String? environmentName) => const {
+      'SINGLE MACHINE',
+      'FLEXIBLE FLOW SHOP',
+      'FLOW SHOP',
+    }.contains((environmentName ?? '').toUpperCase());
+
+/// true si el TABU de [environmentName] solo tiene la rama intra-máquina:
+/// Open Shop y Job Shop normales tienen una máquina por estación, así que
+/// la rama inter no existe y sus dos campos no se muestran.
+bool tabuIntraOnly(String? environmentName) => const {
+      'OPEN SHOP',
+      'JOB SHOP',
+    }.contains((environmentName ?? '').toUpperCase());
 
 /// Ambientes cuyo TABU implementa el arranque aleatorio.
 bool tabuUsesRandomStart(String? environmentName) => const {
+      'SINGLE MACHINE',
       'PARALLEL MACHINES',
+      'FLOW SHOP',
       'FLEXIBLE FLOW SHOP',
-      'FLEXIBLE JOB SHOP', // [NUEVO 29-nov] (MA, π) al azar
-      'OPEN SHOP', // [NUEVO 29-nov] (MA, π) al azar
+      'JOB SHOP',
+      'FLEXIBLE JOB SHOP',
+      'OPEN SHOP',
       'FLEXIBLE OPEN SHOP',
     }.contains((environmentName ?? '').toUpperCase());
 
-/// Funciones objetivo que el TABU de [environmentName] sabe evaluar. Las
-/// nuevas (tardanza ponderada y promedio, Lmax, ociosidad) están en Parallel
-/// Machines, Flexible Flow Shop, Flexible Job Shop y (Flexible) Open Shop;
-/// el resto ve
-/// [TabuObjective.classic].
+/// Funciones objetivo que el TABU de [environmentName] sabe evaluar: todas
+/// en los ambientes con TABU; el resto ve [TabuObjective.classic].
 List<TabuObjective> tabuObjectivesFor(String? environmentName) => const {
+      'SINGLE MACHINE',
       'PARALLEL MACHINES',
+      'FLOW SHOP',
       'FLEXIBLE FLOW SHOP',
-      'FLEXIBLE JOB SHOP', // [NUEVO 29-nov] los 4 objetivos nuevos
-      'OPEN SHOP', // [NUEVO 29-nov] los 4 objetivos nuevos
+      'JOB SHOP',
+      'FLEXIBLE JOB SHOP',
+      'OPEN SHOP',
       'FLEXIBLE OPEN SHOP',
     }.contains((environmentName ?? '').toUpperCase())
         ? TabuObjective.values
         : TabuObjective.classic;
-  
-
 
 /// Dialogo de configuracion de la busqueda tabu.
 /// Devuelve un [TabuParams] al aceptar, o null si el usuario cancela.
@@ -67,8 +80,12 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
   late bool _randomStart;
   late TabuObjective _objective;
 
-  /// Flexible Flow Shop: ramas insert y swap en vez de intra e inter.
+  /// Single Machine, Flow Shop y Flexible Flow Shop: ramas insert y swap en
+  /// vez de intra e inter.
   bool get _insertSwap => tabuUsesInsertSwap(widget.environmentName);
+
+  /// Open Shop y Job Shop normales: solo la rama intra-máquina.
+  bool get _intraOnly => tabuIntraOnly(widget.environmentName);
 
   /// Solo se muestra el arranque aleatorio donde el algoritmo lo usa.
   bool get _showRandomStart => tabuUsesRandomStart(widget.environmentName);
@@ -223,8 +240,9 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
                   max: 20000,
                 ),
                 if (_insertSwap) ...[
-                  // Flexible Flow Shop: la solución es el orden de entrada
-                  // a la estación 1; no hay máquinas destino que elegir.
+                  // La solución es una permutación de trabajos (en Flexible
+                  // Flow Shop, el orden de entrada a la estación 1); no hay
+                  // máquinas destino que elegir.
                   _field(
                     controller: _interJobSamples,
                     label: 'Trabajos a reinsertar (rama insert)',
@@ -252,21 +270,25 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
                     min: 1,
                     max: 5000,
                   ),
-                  _field(
-                    controller: _interJobSamples,
-                    label: 'Jobs considerados (inter-maquina)',
-                    helper: 'Cuantos jobs, de mayor a menor retraso, intenta '
-                        'mover a otra maquina.',
-                    min: 1,
-                    max: 1000,
-                  ),
-                  _field(
-                    controller: _maxDestinations,
-                    label: 'Maquinas destino por job',
-                    helper: 'Maquinas alternativas que prueba cada job movido.',
-                    min: 1,
-                    max: 50,
-                  ),
+                  // Open Shop y Job Shop normales no tienen rama inter.
+                  if (!_intraOnly) ...[
+                    _field(
+                      controller: _interJobSamples,
+                      label: 'Jobs considerados (inter-maquina)',
+                      helper: 'Cuantos jobs, de mayor a menor retraso, intenta '
+                          'mover a otra maquina.',
+                      min: 1,
+                      max: 1000,
+                    ),
+                    _field(
+                      controller: _maxDestinations,
+                      label: 'Maquinas destino por job',
+                      helper:
+                          'Maquinas alternativas que prueba cada job movido.',
+                      min: 1,
+                      max: 50,
+                    ),
+                  ],
                 ],
                 _field(
                   controller: _timeBudgetMs,
@@ -276,10 +298,9 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
                   min: 100,
                   max: 600000,
                 ),
-                // Solo máquinas paralelas, Flexible Flow Shop y Flexible Job
-                // Shop implementan el arranque aleatorio; en los demás
-                // ambientes no tendría efecto (ver tabuUsesRandomStart), así
-                // que no se muestra.
+                // Solo se muestra donde el TABU implementa el arranque
+                // aleatorio (ver tabuUsesRandomStart); en los demás
+                // ambientes no tendría efecto.
                 if (_showRandomStart) const Divider(height: 8),
                 if (_showRandomStart)
                   SwitchListTile(

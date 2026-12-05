@@ -1285,6 +1285,15 @@ class FlexibleJobShop {
     final int maxDestinations = params.maxDestinations.clamp(1, 100);
     final int timeBudgetMs = params.timeBudgetMs.clamp(100, 600000);
 
+    // La rama inter-máquina solo existe si alguna operación tiene más de una
+    // máquina en su estación (Flexible Job Shop). En Job Shop normal ninguna la
+    // tiene: _bestInterMove siempre devolvería null, así que no se llama y la
+    // iteración solo usa la rama intra. Los campos interJobSamples y
+    // maxDestinations quedan sin uso (el diálogo los oculta para este
+    // ambiente).
+    final bool hasInterBranch =
+        ctx.ops.any((op) => op.durations.length > 1);
+
     const int minTenure = 5;
     const int maxTenure = 12;
     const int shortTenure = 2; // al intensificar
@@ -1457,17 +1466,20 @@ class FlexibleJobShop {
         maxAttempts: intraAttempts,
         timeUp: timeUp,
       );
-      final _FlexibleJobTabuMove? interMove = _bestInterMove(
-        ctx: ctx,
-        current: current,
-        pos: pos,
-        tabuList: tabuList,
-        iter: iter,
-        bestCost: best.cost,
-        samples: interSamples,
-        maxDestinations: maxDestinations,
-        timeUp: timeUp,
-      );
+      // Rama inter solo en Flexible Job Shop.
+      final _FlexibleJobTabuMove? interMove = hasInterBranch
+          ? _bestInterMove(
+              ctx: ctx,
+              current: current,
+              pos: pos,
+              tabuList: tabuList,
+              iter: iter,
+              bestCost: best.cost,
+              samples: interSamples,
+              maxDestinations: maxDestinations,
+              timeUp: timeUp,
+            )
+          : null;
 
       // ── Mejor vecino admisible: valor → flujo → primero encontrado ──
       // intra se evalúa primero, así que gana los empates.

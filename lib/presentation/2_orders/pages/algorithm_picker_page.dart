@@ -691,11 +691,14 @@ class _AlgorithmPickerPageState extends State<AlgorithmPickerPage> {
                                                 .toUpperCase() ==
                                             'TABU' &&
                                         const {
+                                          'SINGLE MACHINE',
                                           'PARALLEL MACHINES',
                                           'FLEXIBLE FLOW SHOP',
+                                          'FLOW SHOP',
+                                          'JOB SHOP',
                                           'FLEXIBLE JOB SHOP',
                                           'OPEN SHOP',
-                                          'FLEXIBLE OPEN SHOP'
+                                          'FLEXIBLE OPEN SHOP',
                                         }.contains(env.name.toUpperCase()))
                                       IconButton(
                                         icon: Icon(

@@ -17,7 +17,7 @@ class SequencesService {
           .map(
             (t) => 
             TaskEntity(
-             
+              
               processingUnits: t.processingUnit, 
               description: t.description, 
               machineTypeId: t.machineTypeId,

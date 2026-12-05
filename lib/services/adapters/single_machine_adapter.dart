@@ -6,6 +6,7 @@ import 'package:production_planning/entities/metrics.dart';
 import 'package:production_planning/entities/order_entity.dart';
 import 'package:production_planning/entities/planning_machine_entity.dart';
 import 'package:production_planning/entities/planning_task_entity.dart';
+import 'package:production_planning/entities/tabu_params.dart';
 import 'package:production_planning/services/algorithms/single_machine.dart';
 import 'package:production_planning/repositories/interfaces/machine_repository.dart';
 import 'package:production_planning/repositories/interfaces/order_repository.dart';
@@ -103,7 +104,8 @@ class SingleMachineAdapter {
     // continueCapacity is interpreted as minutes of continuous processing
     // before a mandatory rest (see PreemptionEngine), not a job count.
     final restPolicy = machineRestPolicy(machineEntity);
-    final output = SingleMachine(
+    // Se guarda la instancia para leer tabuStats (regla TABU).
+    final singleMachine = SingleMachine(
       machineEntity.id!,
       order.regDate,
       Tuple2(START_SCHEDULE, END_SCHEDULE),
@@ -116,7 +118,9 @@ class SingleMachineAdapter {
       restTime: restPolicy.rest,
       geneticParams: params.genetic ?? const GeneticParams(),
       userSequence: params.userSequence,
-    ).output;
+      tabuParams: params.tabu ?? const TabuParams(),
+    );
+    final output = singleMachine.output;
 
     // ── 7. Transform output into PlanningMachineEntity ────────────────────
     final tasks = output.map((out) {
@@ -160,6 +164,7 @@ class SingleMachineAdapter {
         return Tuple5(
             out.jobId, job.availableDate, out.endDate, out.dueDate, job.priority);
       }).toList(),
+      tabuStats: singleMachine.tabuStats,
     );
 
     return Tuple2(machinesResult, metrics);

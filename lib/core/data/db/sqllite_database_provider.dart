@@ -35,7 +35,7 @@ class SQLLiteDatabaseProvider {
 
     _database = await openDatabase(
       path,
-      version: 16,
+      version: 17,
       onCreate: (Database db, int version) async {
         final batch = db.batch();
 
@@ -460,7 +460,7 @@ class SQLLiteDatabaseProvider {
 
         // 3: Flow Shop
         for (final r in [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 12, 13, 23, 24, 26, 27,
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 12, 13, 23, 24, 25, 26, 27,
         ]) {
           addRule(3, r);
         }
@@ -473,7 +473,7 @@ class SQLLiteDatabaseProvider {
         }
 
         // 5: Job Shop
-        for (final r in [1, 2, 3, 4, 5, 12, 13, 24, 26, 27, 28]) {
+        for (final r in [1, 2, 3, 4, 5, 12, 13, 24, 25, 26, 27, 28]) {
           addRule(5, r);
         }
 
@@ -1695,6 +1695,20 @@ class SQLLiteDatabaseProvider {
             [25, 'TABU'],
           );
           for (final environmentId in const [4, 6, 7, 8]) {
+            await db.execute(
+              'INSERT INTO types_x_rules (environment_id, dispatch_rule_id) '
+              'SELECT ?, ? WHERE NOT EXISTS ('
+              'SELECT 1 FROM types_x_rules '
+              'WHERE environment_id = ? AND dispatch_rule_id = ?)',
+              [environmentId, 25, environmentId, 25],
+            );
+          }
+        }
+        if (oldVersion < 17) {
+          // TABU (25) en Flow Shop (3) y Job Shop (5), igual que el seed de
+          // onCreate. Single Machine (1) ya lo tiene desde antes. Con guarda
+          // porque types_x_rules no tiene UNIQUE.
+          for (final environmentId in const [3, 5]) {
             await db.execute(
               'INSERT INTO types_x_rules (environment_id, dispatch_rule_id) '
               'SELECT ?, ? WHERE NOT EXISTS ('

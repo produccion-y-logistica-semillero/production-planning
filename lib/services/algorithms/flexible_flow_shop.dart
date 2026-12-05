@@ -1307,11 +1307,6 @@ class FlexibleFlowShop {
       'ATCS': atcRule,
       'LWR': lwrRule, 
     }..removeWhere((name, _) => !plan.stagewise.contains(name));
-    // [NUEVO · red de seguridad] Mejor regla medida sobre SU PROPIO horario
-    // (antes de re-decodificar su π). Se declara fuera del for porque se usa
-    // después del commit.
-    String? ruleBestName;
-    _FlexibleFlowTabuCost? ruleBestCost;
 
     for (final rule in stagewiseRules.entries) {
       _resetSchedule(ctx.initialAvailability);
@@ -1321,15 +1316,6 @@ class FlexibleFlowShop {
       } on SchedulingHorizonException {
         print('[TABU FFS] stagewise ${rule.key} no cabe en el calendario, se descarta');
         continue;
-      }
-      // [NUEVO · red de seguridad] Costo del horario de la regla, tal como
-      // la regla lo armó (output todavía tiene su horario).
-      final _FlexibleFlowTabuCost ruleCost = _seedCost(
-          objective, ctx.releaseByJob,
-          weightByJob: ctx.weightByJob, machineCount: ctx.machineCount);
-      if (ruleBestCost == null || ruleCost < ruleBestCost) {
-        ruleBestCost = ruleCost;
-        ruleBestName = rule.key;
       }
       seeds['stagewise ${rule.key}'] = _station1StartOrder(receivedJobs);
     }
@@ -1515,31 +1501,8 @@ class FlexibleFlowShop {
           '(${best.cost.value})');
     }
 
-    // [NUEVO · red de seguridad] Si el horario original de una regla semilla
-    // es mejor que lo que encontró el TABU, se comitea el de la regla: el
-    // TABU nunca sale peor que su mejor semilla. No aplica con randomStart
-    // (ese modo es para medir al TABU solo).
-    _FlexibleFlowTabuCost finalCost = best.cost;
-    String? winnerRule;
-    if (!params.randomStart &&
-        ruleBestName != null &&
-        ruleBestCost! < best.cost) {
-      _resetSchedule(ctx.initialAvailability);
-      inputJobs = List<FlexibleFlowInput>.from(receivedJobs);
-      // Vuelve a correr la mejor regla: output = el horario de esa regla.
-      stagewiseRules[ruleBestName]!();
-      inputJobs = List<FlexibleFlowInput>.from(receivedJobs);
-      finalCost = ruleBestCost;
-      winnerRule = ruleBestName;
-      print('[TABU FFS] la regla $ruleBestName (${reported(ruleBestCost)}) '
-          'supera al TABU (${reported(best.cost)}): se comitea su horario');
-    }
-
     // El bucle sale por iter >= maxIterations o por tiempo; si quedaron
     // iteraciones sin hacer, la causa fue el presupuesto de tiempo.
-    // bestValue = finalCost: el valor del horario que quedó en output (el del
-    // TABU o, si actuó la red de seguridad, el de la regla), así la tarjeta
-    // y el Gantt muestran lo mismo.
     tabuStats = TabuRunStats(
       iterations: iter,
       maxIterations: maxIterations,
@@ -1547,22 +1510,21 @@ class FlexibleFlowShop {
       timeBudgetMs: timeBudgetMs,
       objective: objective,
       initialValue: reported(initialCost),
-      bestValue: reported(finalCost),
+      bestValue: reported(best.cost),
       stoppedByTime: iter < maxIterations,
     );
     // Mismo cálculo que TabuRunStats.improvementPercent (divide entre
     // |inicial|, así sirve con Lmax negativo).
     final String mejora = tabuStats!.improvementPercent.toStringAsFixed(1);
     print('[TABU FFS] n=$n · semilla ganadora=$seedBestName · '
-        'horario final=${winnerRule ?? 'TABU'} · '
         'semillas evaluadas=${seeds.length} · '
         'arranque aleatorio=${params.randomStart} · '
         'iteraciones=$iter/$maxIterations · '
         'semillas ${setupWatch.elapsedMilliseconds} ms · '
         'busqueda ${watch.elapsedMilliseconds} ms');
     print('[TABU FFS] ${objective.label}: ${reported(initialCost)} → '
-        '${reported(finalCost)} ${objective.unit} ($mejora% de mejora) · '
-        'flujo total: ${initialCost.flow} → ${finalCost.flow} min');
+        '${reported(best.cost)} ${objective.unit} ($mejora% de mejora) · '
+        'flujo total: ${initialCost.flow} → ${best.cost.flow} min');
   }
 
   void _resetSchedule(Map<int, DateTime> initialAvailability) {
@@ -2055,10 +2017,13 @@ return _costFromPermutation(base, save, ctx.objective, ctx.releaseByJob, permuta
     return bestMove;
   }
 
-  /// Rama swap: intercambiar los trabajos de las posiciones a y b, no
-  /// adyacentes (el swap adyacente ya es un insert). Mejor mejora sobre la
-  /// lista de candidatos: [pairSamples] pares (m) sorteados entre los
-  /// (n−1)(n−2)/2 posibles; con m ≥ pares es el vecindario completo.
+  /// Rama swap: intercambiar los trabajos de las posiciones a y b, con
+  /// a < b ≤ a + ventana, ventana = max(5, 0,3·n) ([_swapWindow]).
+  /// Incluye los pares adyacentes (b = a + 1) a propósito: el insert solo
+  /// prueba k trabajos sorteados, así que el swap adyacente cubre a los que
+  /// no salieron en el sorteo. Mejor mejora sobre la lista de candidatos:
+  /// [pairSamples] pares (m) sorteados entre los de la ventana; con
+  /// m ≥ pares es el vecindario completo.
   /// Atributo par:(Ja, Jb): el mismo se revisa y se registra.
   
   int _swapWindow(int n) => max(5, (n * 0.3).round());

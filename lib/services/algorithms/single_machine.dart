@@ -264,21 +264,6 @@ class SingleMachine {
     return availableDate.isBefore(workStart) ? workStart : availableDate;
   }
 
-  /// Pushes [current] to the next working-day start if adding [duration]
-  /// would exceed the end of the current working day.
-  DateTime _getAvailableStartTime(DateTime current, Duration duration) {
-    final endMinutes =
-        workingSchedule.value2.hour * 60 + workingSchedule.value2.minute;
-    final currentMinutes =
-        current.hour * 60 + current.minute + duration.inMinutes;
-    if (currentMinutes > endMinutes) {
-      final next = current.add(const Duration(days: 1));
-      return DateTime(next.year, next.month, next.day,
-          workingSchedule.value1.hour, workingSchedule.value1.minute);
-    }
-    return current;
-  }
-
   // ── Core assignment ───────────────────────────────────────────────────────
 
   /// Simulates [job] starting no earlier than [at], WITHOUT committing

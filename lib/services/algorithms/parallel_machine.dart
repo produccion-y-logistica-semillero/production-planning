@@ -474,41 +474,6 @@ class ParallelMachine {
 
     inputJobs = sequenced;
   }
- // Temporal Reglas : 
-
-
-
-  int _slack(ParallelInput job) {
-    final remaining = job.dueDate.difference(job.availableDate).inMinutes;
-    final processing = job.durationsInMachines.values.fold(0, (s, d) => s + d.inMinutes);
-    return remaining - processing;
-  }
-
-
-
-  double _criticalRatio(ParallelInput job) {
-    final remaining = job.dueDate.difference(job.availableDate).inMinutes;
-    final processing = job.durationsInMachines.values.fold(0, (s, d) => s + d.inMinutes);
-    return processing == 0 ? double.infinity : remaining / processing;
-  }
-
-  double _atcPriority(ParallelInput job, DateTime currentTime) {
-    const k = 2.0;
-    final avg = _averageProcessingTime(job);
-    final processing = job.durationsInMachines.values.fold(0, (s, d) => s + d.inMinutes);
-    final remaining = job.dueDate.difference(currentTime).inMinutes;
-    final tardiness = remaining > 0 ? remaining / (k * avg) : 0;
-    return (1 / processing) * exp(-tardiness);
-  }
-
-
-
-
-
-
-
-
-
 
   /// Assigns each job to the machine that minimises tardiness after accounting
   /// for the sequence-dependent setup time on that machine.
@@ -818,17 +783,6 @@ class ParallelMachine {
     _assignJobsToMachines();
   }
 
-   //[maquina donde procesa el trabajo]-[inico]-[final teorico]
-  DateTime _adjustEndTimeWithInactivities(int machineId, DateTime start, DateTime naiveEnd) {
-    final schedule = _engineByMachine[machineId]!.computeSegments(
-      earliestStart: start,
-      totalDuration: naiveEnd.difference(start),
-      priorContinuousUsage: Duration.zero,
-      interruptible: true, // se puede interumpir
-    );
-    return schedule.completionTime; // horario real de terminacion 
-  }
-
   // Semillas ESTÁTICAS según la función objetivo (resultado de
   // test/tabu_seed_rules_benchmark_test.dart). Flujo y makespan no llevan:
   // sus versiones dinámicas les ganaron siempre. El orden recibido no va
@@ -1077,7 +1031,14 @@ class ParallelMachine {
     for (int k = 0; k < sequence.length; k++) {
       final List<ParallelInput> without = List<ParallelInput>.from(sequence)
         ..removeAt(k);
-      final _TabuCost rest = _machineCost(machineId, without);
+      final _TabuCost rest;
+      try {
+        rest = _machineCost(machineId, without);
+      } on SchedulingHorizonException {
+  
+        gains[sequence[k]] = const _TabuCost(0, 0);
+        continue;
+      }
       final int flowGain = base.flow - rest.flow;
       final int valueGain = switch (_objective) {
         TabuObjective.makespan =>
@@ -1317,14 +1278,6 @@ Map<int, List<ParallelInput>> _deepCopyAssignment(
   };
 }
 
-bool _sameOrder(List<ParallelInput> a, List<ParallelInput> b) {
-  if (a.length != b.length) return false;
-  for (int k = 0; k < a.length; k++) {
-    if (a[k] != b[k]) return false;
-  }
-  return true;
-}
-
 // ----------------------------------------------------------------------------
 // RAMA INTRA-MÁQUINA — estrategia de primera mejora.
 // Reubica un job dentro de la misma máquina y se detiene en el primer
@@ -1388,7 +1341,12 @@ _TabuCandidate? _bestIntraMove({
         final List<ParallelInput> trial = List<ParallelInput>.from(without) // guarda la secuencia en trial 
         ..insert(j, moved); // se inserta el job en la posicion indicada 
 
-        final _TabuCost newCost = _machineCost(machineId, trial); // calculo el costo de la maquina 
+        final _TabuCost newCost;
+        try {
+          newCost = _machineCost(machineId, trial); // calculo el costo de la maquina
+        } on SchedulingHorizonException {
+          continue; 
+        }
         final _TabuCost candidateCost = _costWith(costCache, {machineId: newCost}); // costo de la solucion con esta maquina cambiada y las otras igual 
 
         final int jobA = uid[moved]!; // conseguir el id 
@@ -1470,7 +1428,12 @@ _TabuCandidate? _bestInterMove({
     final List<ParallelInput> seqFrom = assignment[machineFrom]!; // secuencia de orrigen 
     final List<ParallelInput> without = List<ParallelInput>.from(seqFrom) // quita el job 
       ..remove(job);
-    final _TabuCost newCostFrom = _machineCost(machineFrom, without); // calcula el costo de la maquina 
+    final _TabuCost newCostFrom;
+    try {
+      newCostFrom = _machineCost(machineFrom, without); // calcula el costo de la maquina
+    } on SchedulingHorizonException {
+      continue;
+    }
 
     // Carga del destino: con makespan su C_max (value); con los demás objetivos, su flujo.
     int load(int m) => switch (_objective) {
@@ -1488,7 +1451,12 @@ _TabuCandidate? _bestInterMove({
         if (timeUp()) return bestAdmissible;
         final List<ParallelInput> trialTo = List<ParallelInput>.from(seqTo) // crear la secuencia final
           ..insert(slot, job);
-        final _TabuCost newCostTo = _machineCost(machineTo, trialTo); // se calcula el costo 
+        final _TabuCost newCostTo;
+        try {
+          newCostTo = _machineCost(machineTo, trialTo); // se calcula el costo
+        } on SchedulingHorizonException {
+          continue; 
+        }
 
         final _TabuCost candidateCost = _costWith(costCache, { // costo de la solucion con origen y destino cambiados 
           machineFrom: newCostFrom,
@@ -1608,8 +1576,23 @@ void tabuSearchRule({TabuParams params = const TabuParams()}){ // busacr hasta 4
   _TabuCost bestCost;
 
   if (randomStart) {
-    bestAssignment = _randomAssign(inputJobs, startRandom);
-    bestCost = _totalCost(bestAssignment);
+    final Map<int, List<ParallelInput>> randomAssignment =
+        _randomAssign(inputJobs, startRandom);
+    _TabuCost? randomCost;
+    try {
+      randomCost = _totalCost(randomAssignment);
+    } on SchedulingHorizonException {
+      randomCost = null;
+    }
+    if (randomCost != null) {
+      bestAssignment = randomAssignment;
+      bestCost = randomCost;
+    } else {
+      print('[TABU parallel] el arranque aleatorio no cabe en el '
+          'calendario; arranca desde la mejor semilla');
+      bestAssignment = seedAssignment;
+      bestCost = seedCost;
+    }
   } else {
     bestAssignment = seedAssignment;
     bestCost = seedCost;
@@ -1779,15 +1762,27 @@ void tabuSearchRule({TabuParams params = const TabuParams()}){ // busacr hasta 4
         currentAssignment[to]!.insert(insertAt, job); // inserta 
       }
 
-      for (final entry in currentAssignment.entries) { // actualiza todo 
-        costCache[entry.key] = _machineCost(entry.key, entry.value); 
-        jobDelay.addAll(_machineRemovalGains(entry.key, entry.value));
-        for (final job in entry.value) {
-          currentMachineOf[job] = entry.key;
+      try {
+        for (final entry in currentAssignment.entries) { // actualiza todo
+          costCache[entry.key] = _machineCost(entry.key, entry.value);
+          jobDelay.addAll(_machineRemovalGains(entry.key, entry.value));
+          for (final job in entry.value) {
+            currentMachineOf[job] = entry.key;
+          }
         }
+        // recalcula el total
+        currentCost = _totalCost(currentAssignment);
+      } on SchedulingHorizonException {
+        currentAssignment = _deepCopyAssignment(bestAssignment);
+        for (final entry in currentAssignment.entries) {
+          costCache[entry.key] = _machineCost(entry.key, entry.value);
+          jobDelay.addAll(_machineRemovalGains(entry.key, entry.value));
+          for (final job in entry.value) {
+            currentMachineOf[job] = entry.key;
+          }
+        }
+        currentCost = bestCost;
       }
-      // recalcula el total 
-      currentCost = _totalCost(currentAssignment);
       noImprove = 0;
       intensifying = false;
     }

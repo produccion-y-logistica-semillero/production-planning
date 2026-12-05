@@ -13,7 +13,7 @@ import 'package:production_planning/repositories/interfaces/order_repository.dar
 import 'package:production_planning/services/adapters/flexible_flow_shop_adapter.dart';
 import 'package:production_planning/services/adapters/flexible_job_shop_adapter.dart';
 import 'package:production_planning/services/adapters/job_shop_adapter.dart';
-import 'package:production_planning/services/adapters/flow_shop_Adapter.dart';
+import 'package:production_planning/services/adapters/flow_shop_adapter.dart'; 
 import 'package:production_planning/services/adapters/parallel_machine_adapter.dart';
 import 'package:production_planning/services/adapters/single_machine_adapter.dart';
 import 'package:production_planning/services/adapters/open_shop_adapter.dart';

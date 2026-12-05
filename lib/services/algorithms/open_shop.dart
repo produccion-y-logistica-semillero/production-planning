@@ -119,7 +119,8 @@ class _OpenShopOp {
   }) : key = '${job.jobId}.$taskId';
 }
 
-/// máquina. Igual que _FlexibleJobSlot en flexible_job_shop.dart.
+/// Una operación ya puesta en la línea de tiempo de su máquina. Igual que
+/// _FlexibleJobSlot en flexible_job_shop.dart.
 class _OpenShopSlot {
   final int opId;
 
@@ -143,7 +144,11 @@ class _OpenShopSlot {
 /// _machineContinuousUsage, pero local, para evaluar vecinos sin tocar la
 /// clase. Un checkpoint es una copia de este estado.
 ///
-
+/// Guarda la línea de tiempo completa de cada máquina (sus operaciones
+/// ordenadas por inicio), porque el decodificador activo necesita ver los
+/// huecos. Fin, último job y racha salen de la última operación de cada
+/// línea. Las listas nunca se modifican en sitio (cada cambio pone una
+/// lista nueva), así que un checkpoint es una copia del mapa.
 class _OpenShopDecodeState {
   final Map<int, DateTime> initialAvailability;
   final Map<int, List<_OpenShopSlot>> timelines;
@@ -197,7 +202,9 @@ typedef _OpenShopPlacedOp = ({
 ///
 /// - [pi]: todas las operaciones (por opId). La ruta de un job libre es el
 ///   orden en que aparecen sus operaciones en π. Los jobs con dependencies
-///   respetan su grafo. 
+///   respetan su grafo. Con el decodificador activo, el orden de una
+///   máquina ya no es necesariamente el de π: una operación tardía en π
+///   puede caer en un hueco anterior.
 /// - [ma]: opId → máquina asignada, dentro de las de su estación.
 /// - [checkpoints][k]: estado de las máquinas justo antes de π[k]; sirve
 ///   para cualquier vecino que comparta π[0..k−1] y sus máquinas.
@@ -257,7 +264,10 @@ class _OpenShopTabuContext {
   final List<List<int>> predecessors;
   final List<List<int>> successors;
 
-
+  /// true → _decode es activo: cada operación entra en el primer hueco de
+  /// su máquina donde quepa sin mover a nadie. false → semi-activo, siempre
+  /// al final de la máquina. Es false solo con anticipo (Σ Ej): ahí terminar
+  /// antes AUMENTA el objetivo, así que rellenar huecos empeora.
   final bool activeDecode;
 
   const _OpenShopTabuContext({
@@ -286,7 +296,8 @@ class _OpenShopTabuMove {
   /// Lo que se revisa en el filtro tabú: intra:(u,v) o inter:u:Mb.
   final String attribute;
 
-  /// inverso, igual que en flexible_job_shop.dart. intra: el mismo par
+  /// Se registra al aplicar y veta el movimiento inverso, igual que en
+  /// flexible_job_shop.dart. intra: el mismo par
   /// (u,v). inter: inter:u:Ma, es decir, que u vuelva a su máquina de
   /// origen.
   final String tabuOnApply;
@@ -1335,7 +1346,33 @@ class OpenShop {
     );
   }
 
-
+  // ── TABU: (MA, π) con decodificador activo ────────────────────────────────
+  //
+  // Misma codificación que el TABU de FJSP (Brandimarte 1993; Pezzella et
+  // al. 2008), con la diferencia propia del open shop: un job libre no tiene
+  // ruta fija, así que el orden de sus operaciones en π ES su ruta.
+  //   MA asigna a cada operación una máquina de SU estación (las máquinas de
+  //      operation.value2), y
+  //   π ordena todas las operaciones. Solo los jobs con dependencies imponen
+  //      precedencias; las operaciones de un job libre van en cualquier orden.
+  // _decode recorre π y pone cada operación en su máquina de MA, con setup e
+  // interrupciones por el PreemptionEngine (el mismo cálculo que el lazo de
+  // _schedule): primero busca el primer hueco de la máquina donde quepa sin
+  // mover el proceso de nadie (_placeActive); si no hay, va al final, en
+  // max(job listo, máquina libre). Con anticipo es semi-activo (siempre al
+  // final). "Job listo" es, como en getJobReadyTime:
+  //   job libre            → fin de su operación anterior en π;
+  //   job con dependencies → máximo entre ese fin y el de sus predecesoras.
+  // En los dos casos el job está en una sola máquina a la vez.
+  // Dos ramas por iteración:
+  //   secuencia y ruta (primera mejora): u se adelanta delante de otra
+  //         operación v de SU máquina (cambia la SECUENCIA de la máquina) o
+  //         de SU job (cambia la RUTA del job).
+  //   máquina (mejor mejora): u, de uno de los jobs que más pesan en el
+  //         objetivo, pasa a otra máquina Mb de su misma estación y se prueba
+  //         en los k+1 huecos de Mb → cambia la ASIGNACIÓN.
+  // Lista tabú, aspiración, intensificación y diversificación: las mismas
+  // de máquinas paralelas, FFS y FJSP.
   void tabuSearchRule({required TabuParams params}) {
     final TabuObjective objective = params.objective;
     final Random random = Random(params.seed);
@@ -1527,6 +1564,9 @@ class OpenShop {
     bool intensifying = false;
     bool timeUp() => watch.elapsedMilliseconds >= timeBudgetMs;
 
+    // Con makespan u ociosidad (que depende del Cmax), la rama intra prueba
+    // primero las operaciones del camino crítico de current: son las únicas
+    // cuyo cambio puede bajar el Cmax. Es un orden, no un filtro.
     final bool focusCritical = objective == TabuObjective.makespan ||
         objective == TabuObjective.idle;
 
@@ -1550,7 +1590,6 @@ class OpenShop {
         random: random,
         maxAttempts: intraAttempts,
         timeUp: timeUp,
-    
         critical:
             focusCritical ? _criticalOps(ctx, current) : const <int>{},
       );
@@ -1583,7 +1622,9 @@ class OpenShop {
         // de estancamiento.
         noImprove++;
       } else {
-      
+        // ── Actualizar current: re-decodificar desde i_min con save ──
+        // Mismo (MA, π) y mismo checkpoint que la evaluación: mismo costo, y
+        // deja los checkpoints nuevos.
         current.cost = _decode(
             ctx, current, chosen.pi, chosen.ma, chosen.from,
             save: true);
@@ -1593,7 +1634,8 @@ class OpenShop {
             ? shortTenure
             : minTenure + random.nextInt(maxTenure - minTenure + 1);
         tabuList[chosen.attribute] = iter + tenure;
-      
+        // Veta el movimiento inverso: en inter, que u vuelva a su máquina
+        // de origen.
         tabuList[chosen.tabuOnApply] = iter + tenure;
         moveFrequency[chosen.attribute] =
             (moveFrequency[chosen.attribute] ?? 0) + 1;
@@ -1657,8 +1699,6 @@ class OpenShop {
           '(${committed.value}) no coincide con el evaluado '
           '(${best.cost.value})');
     }
-
-   
 
     // ── Estadísticas al adapter ──
     // El bucle sale por iter >= maxIterations o por tiempo; si quedaron
@@ -1956,7 +1996,10 @@ class OpenShop {
   /// save: false → no toca [base] (evaluar un vecino).
   /// save: true  → [base] pasa a ser (MA, π) con sus checkpoints nuevos.
   ///
-
+  /// El costo sale de [placed] con _costFromPlaced, sin armar el horario.
+  /// _tabuSchedule solo corre con save: true, que es cuando alguien lo va a
+  /// leer (_bestInterMove y el commit): los vecinos que se evalúan y
+  /// descartan no lo pagan.
   _OpenShopTabuCost _decode(
     _OpenShopTabuContext ctx,
     _OpenShopTabuSolution base,
@@ -2009,7 +2052,10 @@ class OpenShop {
           if (predEnd != null && predEnd.isAfter(jobReady)) jobReady = predEnd;
         }
       }
-  
+      // Hueco o final de la máquina (_placeActive). _priceSlot reutiliza
+      // placed[opId] (la colocación que tenía esta operación en [base]) si
+      // llega a la misma máquina con el mismo inicio, el mismo último job y
+      // la misma racha.
       final _OpenShopSlot slot =
           _placeActive(ctx, state, opId, machineId, jobReady, placed[opId]);
       final DateTime end = slot.end;
@@ -2018,13 +2064,17 @@ class OpenShop {
       placed[opId] = slot.placed;
     }
 
-  
+    // Meter una operación en un hueco re-precia las que siguen en esa
+    // máquina: su proceso no se mueve, pero su setup puede cambiar. Por eso
+    // placed sale de las líneas de tiempo finales, que tienen esos setups
+    // actualizados; la ociosidad los suma.
     for (final List<_OpenShopSlot> line in state.timelines.values) {
       for (final _OpenShopSlot slot in line) {
         placed[slot.opId] = slot.placed;
       }
     }
 
+    // Costo sin armar el horario.
     final _OpenShopTabuCost cost = _costFromPlaced(ctx, placed);
     if (save) {
       base.pi = pi;
@@ -2032,7 +2082,8 @@ class OpenShop {
       base.finalState = state;
       base.schedule = _tabuSchedule(ctx, placed);
       base.cost = cost;
-    
+      // En debug y en los tests (no en release): el costo rápido tiene que
+      // ser idéntico a _seedCost sobre el horario armado.
       assert(
         _seedCost(ctx.objective, ctx.releaseByJob, base.schedule)
                 .compareTo(cost) ==
@@ -2043,7 +2094,7 @@ class OpenShop {
     return cost;
   }
 
-  ///  Pone la operación [opId] en [machineId]. Copia de
+  /// Pone la operación [opId] en [machineId]. Copia de
   /// _placeActive en flexible_job_shop.dart.
   ///
   /// Con ctx.activeDecode, busca el primer hueco de la línea de tiempo de
@@ -2171,7 +2222,7 @@ class OpenShop {
     return result;
   }
 
-  ///  Precia [op] en [machineId] desde [earliest]
+  /// Precia [op] en [machineId] desde [earliest]
   /// (ajustado al turno), con el estado que dejó [prev] en la máquina (null
   /// = la máquina sin usar). Copia de _priceSlot en flexible_job_shop.dart,
   /// más la caché que ya tenía el decode de Open Shop: si [cached] (la
@@ -2209,6 +2260,8 @@ class OpenShop {
     );
   }
 
+  /// Mismo proceso: mismos cortes, con el mismo inicio y fin cada uno.
+  /// Copia de _sameProcessing en flexible_job_shop.dart.
   static bool _sameProcessing(SegmentedSchedule a, SegmentedSchedule b) {
     if (a.segments.length != b.segments.length) return false;
     for (int s = 0; s < a.segments.length; s++) {
@@ -2220,7 +2273,11 @@ class OpenShop {
     return true;
   }
 
-
+  /// Costo de un decode leído directo de [placed], sin armar los
+  /// OpenShopOutput. Mismas definiciones y mismo orden de cuentas que
+  /// _seedCost sobre el horario de _tabuSchedule (Cj = fin de la última
+  /// operación del job; ocupación = proceso + setup de cada operación), así
+  /// que da el mismo número.
   _OpenShopTabuCost _costFromPlaced(
     _OpenShopTabuContext ctx,
     List<_OpenShopPlacedOp?> placed,
@@ -2404,7 +2461,9 @@ class OpenShop {
   /// búsqueda se quedaría quieta en el primer óptimo local hasta la
   /// perturbación de s2.
   ///
-
+  /// [critical]: operaciones del camino crítico de current (vacío salvo con
+  /// makespan u ociosidad). Van primero en el orden de prueba, cada grupo
+  /// barajado; las demás siguen después.
   _OpenShopTabuMove? _bestIntraMove({
     required _OpenShopTabuContext ctx,
     required _OpenShopTabuSolution current,
@@ -2420,7 +2479,9 @@ class OpenShop {
     final List<int> pi = current.pi;
     final List<int> ma = current.ma;
     final List<int> shuffled = List<int>.from(pi)..shuffle(random);
-  
+    // Mismo barajado siempre (consume el Random igual, así los demás
+    // objetivos no cambian su secuencia aleatoria); solo se pasan las
+    // críticas adelante.
     final List<int> order = critical.isEmpty
         ? shuffled
         : [
@@ -2573,7 +2634,8 @@ class OpenShop {
         return cmp != 0 ? cmp : a.compareTo(b);
       });
 
-  
+    // machineFree es un getter que arma un mapa desde las líneas de tiempo:
+    // se calcula una vez, no en cada comparación.
     final Map<int, DateTime> machineFree = current.finalState.machineFree;
 
     _OpenShopTabuMove? bestMove;
@@ -2624,6 +2686,8 @@ class OpenShop {
             continue; // no cabe en el calendario: vecino no factible
           }
 
+          // Se revisa "llevar u a Mb" y, al aplicar, se veta "llevar u a Ma"
+          // (que regrese a su origen), igual que en FJSP.
           final String attribute =
               'inter:${ctx.ops[u].key}:$machineTo'; // llevar u a machineTo
           final String tabuOnApply =

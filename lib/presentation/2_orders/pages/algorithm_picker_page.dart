@@ -699,6 +699,9 @@ class _AlgorithmPickerPageState extends State<AlgorithmPickerPage> {
                                           'FLEXIBLE JOB SHOP',
                                           'OPEN SHOP',
                                           'FLEXIBLE OPEN SHOP',
+
+                                          'RECURRENTE',
+                                          'FLEXIBLE RECURRENTE',
                                         }.contains(env.name.toUpperCase()))
                                       IconButton(
                                         icon: Icon(

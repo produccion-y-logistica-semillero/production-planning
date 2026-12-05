@@ -35,7 +35,7 @@ class SQLLiteDatabaseProvider {
 
     _database = await openDatabase(
       path,
-      version: 17,
+      version: 18, 
       onCreate: (Database db, int version) async {
         final batch = db.batch();
 
@@ -491,6 +491,10 @@ class SQLLiteDatabaseProvider {
         }
         addRule(7, 25);
         addRule(8, 25);
+        // (10): usan el TABU de flexible_job_shop.dart (vía JobShopAdapter y
+        // FlexibleJobShopAdapter), que ya respeta rutas en grafo.
+        addRule(9, 25);
+        addRule(10, 25);
 
         // ─── Orders & Jobs (base) ──────────────────────────────────────────────
         batch.insert('orders', {'order_id': 1, 'reg_date': '2024-09-08'});
@@ -1709,6 +1713,20 @@ class SQLLiteDatabaseProvider {
           // onCreate. Single Machine (1) ya lo tiene desde antes. Con guarda
           // porque types_x_rules no tiene UNIQUE.
           for (final environmentId in const [3, 5]) {
+            await db.execute(
+              'INSERT INTO types_x_rules (environment_id, dispatch_rule_id) '
+              'SELECT ?, ? WHERE NOT EXISTS ('
+              'SELECT 1 FROM types_x_rules '
+              'WHERE environment_id = ? AND dispatch_rule_id = ?)',
+              [environmentId, 25, environmentId, 25],
+            );
+          }
+        }
+        if (oldVersion < 18) {
+          // TABU (25) en Recurrente (9) y Flexible
+          // Recurrente (10), igual que el seed de onCreate. Con guarda
+          // porque types_x_rules no tiene UNIQUE.
+          for (final environmentId in const [9, 10]) {
             await db.execute(
               'INSERT INTO types_x_rules (environment_id, dispatch_rule_id) '
               'SELECT ?, ? WHERE NOT EXISTS ('

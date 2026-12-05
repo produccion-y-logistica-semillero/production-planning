@@ -247,6 +247,12 @@ class _FlexibleJobTabuContext {
   /// getMetricts. Solo lo usa la ociosidad (m · Cmax − Σ ocupación).
   final int machineCount;
 
+  /// true → _placeActive rellena huecos (decodificador activo). false →
+  /// semi-activo, siempre al final de la máquina. Es false solo con
+  /// anticipo (Σ Ej): ahí terminar antes AUMENTA el objetivo, así que
+  /// rellenar huecos va en contra. Igual que en open_shop.dart.
+  final bool activeDecode;
+
   const _FlexibleJobTabuContext({
     required this.objective,
     required this.initialAvailability,
@@ -257,6 +263,7 @@ class _FlexibleJobTabuContext {
     required this.successors,
     required this.weightByJob,
     required this.machineCount,
+    required this.activeDecode,
   });
 }
 
@@ -1861,6 +1868,8 @@ class FlexibleJobShop {
         for (final job in inputJobs) job.jobId: job.priority,
       },
       machineCount: machinesAvailability.length,
+      // Semi-activo solo con anticipo.
+      activeDecode: objective != TabuObjective.totalEarliness,
     );
   }
 
@@ -1957,7 +1966,9 @@ class FlexibleJobShop {
   /// Cada operación va al primer hueco de su máquina donde quepa desde que
   /// su job está listo, o al final (_placeActive), y se precia con
   /// _priceOperationWith: el mismo cálculo que el lazo de _schedule, sobre
-  /// un _FlexibleJobDecodeState local.
+  /// un _FlexibleJobDecodeState local. "Listo" = sus predecesoras terminaron
+  /// Y el job terminó su operación anterior: una estación a la vez, como
+  /// jobFreeAt en _schedule.
   ///
   /// save: false → no toca [base] (evaluar un vecino).
   /// save: true  → [base] pasa a ser (MA, π) con sus checkpoints nuevos.
@@ -1992,10 +2003,19 @@ class FlexibleJobShop {
     // puede cambiar su setup (ver _placeActive).
     final List<Map<int, DateTime>> completion =
         List.generate(ctx.opsByJob.length, (_) => <int, DateTime>{});
+    // jobFree: cuándo queda desocupado cada job (fin de su última operación
+    // ya puesta), como jobFreeAt en _schedule. Como un job va en una sola
+    // estación a la vez, ese fin es el mayor de los fines ya puestos.
+    final List<DateTime> jobFree = [
+      for (final job in inputJobs) job.availableDate,
+    ];
     for (final line in state.timelines.values) {
       for (final slot in line) {
         final _FlexibleJobOp op = ctx.ops[slot.opId];
         completion[op.jobIndex][op.taskId] = slot.end;
+        if (slot.end.isAfter(jobFree[op.jobIndex])) {
+          jobFree[op.jobIndex] = slot.end;
+        }
       }
     }
 
@@ -2007,11 +2027,21 @@ class FlexibleJobShop {
       final int opId = pi[k];
       final _FlexibleJobOp op = ctx.ops[opId];
 
-      final DateTime jobReady =
+      // Igual que _schedule (jobFreeAt): un job es una pieza física y está
+      // en una sola estación a la vez, aunque su ruta sea un grafo con ramas
+      // sin flecha entre sí (Recurrente). La operación espera a sus
+      // predecesoras (_getJobReadyTime) Y a que el job termine su operación
+      // anterior (jobFree). En jobs en cadena (Job Shop, FJSP) no cambia
+      // nada: la predecesora es justo la operación anterior.
+      final DateTime precedenceReady =
           _getJobReadyTime(op.job, op.taskId, completion[op.jobIndex]);
+      final DateTime jobReady = jobFree[op.jobIndex].isAfter(precedenceReady)
+          ? jobFree[op.jobIndex]
+          : precedenceReady;
       final _FlexibleJobSlot slot =
           _placeActive(ctx, state, opId, ma[opId], jobReady);
       completion[op.jobIndex][op.taskId] = slot.end;
+      jobFree[op.jobIndex] = slot.end;
     }
 
     final result = _costFromCompletion(ctx, completion, state: state);
@@ -2088,20 +2118,23 @@ class FlexibleJobShop {
         state.initialAvailability[machineId] ?? startDate;
 
     // ── Huecos: antes de la primera operación y entre cada par ──
-    for (int i = 0; i < line.length; i++) {
-      final _FlexibleJobSlot? prev = i == 0 ? null : line[i - 1];
-      final DateTime gapStart = prev?.end ?? initialFree;
-      final DateTime earliest = ready.isAfter(gapStart) ? ready : gapStart;
-      // Poda barata: si ni el proceso solo cabe antes de que empiece el
-      // proceso de line[i], no vale la pena preciar.
-      if (earliest.add(duration).isAfter(line[i].placed.schedule.startDate)) {
-        continue;
-      }
-      final List<_FlexibleJobSlot>? inserted =
-          _tryInsert(ctx, line, i, op, opId, machineId, duration, ready, earliest);
-      if (inserted != null) {
-        state.timelines[machineId] = inserted;
-        return inserted[i];
+    // Solo con decodificador activo (con anticipo va siempre al final).
+    if (ctx.activeDecode) {
+      for (int i = 0; i < line.length; i++) {
+        final _FlexibleJobSlot? prev = i == 0 ? null : line[i - 1];
+        final DateTime gapStart = prev?.end ?? initialFree;
+        final DateTime earliest = ready.isAfter(gapStart) ? ready : gapStart;
+        // Poda barata: si ni el proceso solo cabe antes de que empiece el
+        // proceso de line[i], no vale la pena preciar.
+        if (earliest.add(duration).isAfter(line[i].placed.schedule.startDate)) {
+          continue;
+        }
+        final List<_FlexibleJobSlot>? inserted = _tryInsert(
+            ctx, line, i, op, opId, machineId, duration, ready, earliest);
+        if (inserted != null) {
+          state.timelines[machineId] = inserted;
+          return inserted[i];
+        }
       }
     }
 
@@ -2300,12 +2333,19 @@ class FlexibleJobShop {
 
   // ── TABU FJSP: vecindarios ────────────────────────────────────────────────
 
-  /// Rama intra — por MÁQUINA, primera mejora.
+  /// Rama intra — por máquina o por job, primera mejora.
   ///
   /// Toma hasta [maxAttempts] operaciones u al azar (solo cuentan las que
-  /// tienen algún hueco) y, dentro de su ventana, prueba adelantar u justo
-  /// delante de otra operación v de SU máquina m, de la más cercana a la más
-  /// lejana. Con el decodificador activo, un cambio en π puede no cambiar el
+  /// tienen algún candidato) y, dentro de su ventana, prueba adelantar u
+  /// justo delante de otra operación v, de la más cercana a la más lejana,
+  /// cuando v es:
+  ///   - de SU MÁQUINA m → cambia la secuencia de esa máquina;
+  ///   - de SU MISMO JOB → cambia el orden de dos ramas del job
+  ///     (Recurrente), que importa porque el job va en una sola estación a
+  ///     la vez. En un job en cadena nunca pasa: toda operación del job que
+  ///     esté antes de u en π es su predecesora (directa o indirecta) y
+  ///     queda fuera de la ventana. Por eso Job Shop y FJSP no cambian.
+  /// Con el decodificador activo, un cambio en π puede no cambiar el
   /// horario (vecino con el mismo costo que current); se evalúa igual.
   /// Devuelve el primero admisible que mejora current; si ninguno mejora,
   /// el menos malo admisible (puede empeorar: así intra también sale de un
@@ -2342,7 +2382,10 @@ class FlexibleJobShop {
       bool counted = false;
       for (int k = pu - 1; k >= lo; k--) {
         final int v = pi[k];
-        if (ma[v] != m) continue;
+        // Misma máquina (secuencia) o mismo job (orden de sus ramas).
+        if (ma[v] != m && ctx.ops[v].jobIndex != ctx.ops[u].jobIndex) {
+          continue;
+        }
         if (!counted) {
           counted = true;
           attempts++;
@@ -2545,20 +2588,6 @@ class FlexibleJobShop {
           workingStart.minute);
     }
     return start;
-  }
-
-  DateTime _adjustEndTimeForWorkingSchedule(DateTime start, DateTime end) {
-    TimeOfDay workingEnd = workingSchedule.value2;
-    DateTime endOfDay = DateTime(
-        start.year, start.month, start.day, workingEnd.hour, workingEnd.minute);
-
-    if (end.isAfter(endOfDay)) {
-      Duration remainingTime = end.difference(endOfDay);
-      return DateTime(start.year, start.month, start.day + 1,
-              workingSchedule.value1.hour, workingSchedule.value1.minute)
-          .add(remainingTime);
-    }
-    return end;
   }
 
   int calcularCmax(List<FlexibleJobOutput> output) {

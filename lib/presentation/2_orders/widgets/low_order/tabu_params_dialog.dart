@@ -16,11 +16,13 @@ bool tabuUsesInsertSwap(String? environmentName) => const {
     }.contains((environmentName ?? '').toUpperCase());
 
 /// true si el TABU de [environmentName] solo tiene la rama intra-máquina:
-/// Open Shop y Job Shop normales tienen una máquina por estación, así que
-/// la rama inter no existe y sus dos campos no se muestran.
+/// Open Shop, Job Shop y Recurrente normales tienen una máquina por
+/// estación, así que la rama inter no existe y sus dos campos no se
+/// muestran.
 bool tabuIntraOnly(String? environmentName) => const {
       'OPEN SHOP',
       'JOB SHOP',
+      'RECURRENTE', 
     }.contains((environmentName ?? '').toUpperCase());
 
 /// Ambientes cuyo TABU implementa el arranque aleatorio.
@@ -33,6 +35,8 @@ bool tabuUsesRandomStart(String? environmentName) => const {
       'FLEXIBLE JOB SHOP',
       'OPEN SHOP',
       'FLEXIBLE OPEN SHOP',
+      'RECURRENTE',
+      'FLEXIBLE RECURRENTE',
     }.contains((environmentName ?? '').toUpperCase());
 
 /// Funciones objetivo que el TABU de [environmentName] sabe evaluar: todas
@@ -46,6 +50,8 @@ List<TabuObjective> tabuObjectivesFor(String? environmentName) => const {
       'FLEXIBLE JOB SHOP',
       'OPEN SHOP',
       'FLEXIBLE OPEN SHOP',
+      'RECURRENTE',
+      'FLEXIBLE RECURRENTE',
     }.contains((environmentName ?? '').toUpperCase())
         ? TabuObjective.values
         : TabuObjective.classic;

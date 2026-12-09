@@ -26,6 +26,19 @@ enum TutorialAdvance {
 
   /// Explanation only: the user presses "Entendido".
   button,
+
+  /// Practice exercise: the user does it on their own and presses "Revisar".
+  /// [TutorialStep.exercise] reads what they built and lists what is wrong;
+  /// the step advances only when nothing is.
+  exercise,
+}
+
+/// The practice exercise that closes a short tutorial. The statement is the
+/// step's text; [verify] inspects the real data of the tutorial workspace and
+/// returns what is wrong (empty when the exercise is right).
+class TutorialExercise {
+  final Future<List<String>> Function() verify;
+  const TutorialExercise(this.verify);
 }
 
 class TutorialStep {
@@ -50,6 +63,9 @@ class TutorialStep {
   /// drop-down menus) and does not darken it.
   final bool blockOutside;
 
+  /// For [TutorialAdvance.exercise]: how the result is checked.
+  final TutorialExercise? exercise;
+
   const TutorialStep({
     required this.chapter,
     required this.title,
@@ -60,6 +76,7 @@ class TutorialStep {
     this.waitFor,
     this.event,
     this.blockOutside = true,
+    this.exercise,
   });
 }
 
@@ -81,6 +98,14 @@ class TutorialTour {
   final String blurb;
   final IconData icon;
 
+  /// Module of the learning path this tutorial belongs to (see
+  /// [TutorialModule]) and its number inside the path, e.g. "1.2".
+  final String moduleId;
+  final String number;
+
+  /// Ids of the tutorials whose content this one assumes already learned.
+  final List<String> requires;
+
   const TutorialTour({
     required this.id,
     required this.title,
@@ -89,7 +114,14 @@ class TutorialTour {
     this.environments = const [],
     this.blurb = '',
     this.icon = Icons.school_outlined,
+    this.moduleId = '',
+    this.number = '',
+    this.requires = const [],
   });
+
+  /// The practice exercise of the tutorial, if its last step is one.
+  TutorialExercise? get exercise =>
+      steps.isEmpty ? null : steps.last.exercise;
 
   /// Chapter names in order, without repeats.
   List<String> get chapters {
@@ -99,6 +131,25 @@ class TutorialTour {
     }
     return out;
   }
+}
+
+/// A module of the learning path: a group of short tutorials on one topic.
+/// A [placeholder] module is shown dashed: its content depends on what the
+/// tool offers and may still be defined.
+class TutorialModule {
+  final String id;
+  final int number;
+  final String title;
+  final List<String> tourIds;
+  final bool placeholder;
+
+  const TutorialModule({
+    required this.id,
+    required this.number,
+    required this.title,
+    required this.tourIds,
+    this.placeholder = false,
+  });
 }
 
 /// A registered target: the element and, for text fields, its controller.

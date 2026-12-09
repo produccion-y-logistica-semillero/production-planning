@@ -152,6 +152,41 @@ void main() {
     expect(ended, isTrue);
   });
 
+  testWidgets('exercise step lists the mistakes and advances when right',
+      (tester) async {
+    await _pump(tester);
+    var done = false;
+    tutorial.onEnd = (finished) async => done = finished;
+    tutorial.start(TutorialTour(id: 't', title: 't', steps: [
+      TutorialStep(
+        chapter: 'c',
+        title: 'Ejercicio',
+        text: 'Crea la estación Mezcla.',
+        advance: TutorialAdvance.exercise,
+        blockOutside: false,
+        exercise: TutorialExercise(() async =>
+            done ? <String>[] : ['Falta la estación Mezcla']),
+      ),
+      const TutorialStep(
+        chapter: 'c',
+        title: 'Fin',
+        text: 'Listo',
+        advance: TutorialAdvance.button,
+      ),
+    ]));
+    await _settle(tester);
+
+    await tester.tap(find.text('Revisar'));
+    await _settle(tester);
+    expect(tutorial.index, 0);
+    expect(find.text('• Falta la estación Mezcla'), findsOneWidget);
+
+    done = true;
+    await tester.tap(find.text('Revisar'));
+    await _settle(tester);
+    expect(tutorial.index, 1);
+  });
+
   test('every tour step is well formed', () {
     for (final tour in kTours) {
       expect(tour.steps.length, greaterThan(40), reason: tour.id);
@@ -167,6 +202,8 @@ void main() {
             expect(s.event, isNotNull, reason: where);
           case TutorialAdvance.button:
             break;
+          case TutorialAdvance.exercise:
+            expect(s.exercise, isNotNull, reason: where);
         }
       }
     }

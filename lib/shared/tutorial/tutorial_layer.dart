@@ -33,6 +33,11 @@ class _TutorialLayerState extends State<TutorialLayer>
   bool _confirmExit = false;
   TextEditingController? _listenedText;
 
+  /// Exercise steps: a check is running, and what the last check found wrong
+  /// (null before the first check, empty never: right ends the step).
+  bool _checking = false;
+  List<String>? _problems;
+
   @override
   void initState() {
     super.initState();
@@ -66,6 +71,8 @@ class _TutorialLayerState extends State<TutorialLayer>
       _stepStarted = DateTime.now();
       _scrolled = false;
       _confirmExit = false;
+      _checking = false;
+      _problems = null;
       _hole = null;
     }
     _poll ??= Timer.periodic(const Duration(milliseconds: 120), (_) => _tick());
@@ -138,6 +145,30 @@ class _TutorialLayerState extends State<TutorialLayer>
         s.trim().toLowerCase().replaceAll(RegExp(r'\s+'), ' ');
     if (step.expectText == null) return norm(text).isNotEmpty;
     return norm(text) == norm(step.expectText!);
+  }
+
+  /// Runs the exercise check of the current step: advances when the user's
+  /// work is right, otherwise shows what is wrong.
+  Future<void> _review(TutorialStep step) async {
+    final exercise = step.exercise;
+    if (exercise == null || _checking) return;
+    final index = tutorial.index;
+    setState(() => _checking = true);
+    List<String> problems;
+    try {
+      problems = await exercise.verify();
+    } catch (e) {
+      problems = ['No se pudo revisar el ejercicio: $e'];
+    }
+    if (!mounted || !tutorial.active || tutorial.index != index) return;
+    if (problems.isEmpty) {
+      tutorial.next();
+    } else {
+      setState(() {
+        _checking = false;
+        _problems = problems;
+      });
+    }
   }
 
   void _onPointerUp(PointerUpEvent e) {
@@ -259,6 +290,30 @@ class _TutorialLayerState extends State<TutorialLayer>
                 ],
               ),
             ],
+            if (step.advance == TutorialAdvance.exercise &&
+                _problems != null) ...[
+              const SizedBox(height: 8),
+              Container(
+                width: double.infinity,
+                padding: const EdgeInsets.all(8),
+                decoration: BoxDecoration(
+                  color: theme.colorScheme.errorContainer,
+                  borderRadius: BorderRadius.circular(8),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text('Todavía falta corregir:',
+                        style: theme.textTheme.labelLarge?.copyWith(
+                            color: theme.colorScheme.onErrorContainer)),
+                    for (final p in _problems!)
+                      Text('• $p',
+                          style: TextStyle(
+                              color: theme.colorScheme.onErrorContainer)),
+                  ],
+                ),
+              ),
+            ],
             if (slow) ...[
               const SizedBox(height: 6),
               Text(
@@ -307,6 +362,11 @@ class _TutorialLayerState extends State<TutorialLayer>
                     FilledButton(
                       onPressed: _textOk(step) ? tutorial.next : null,
                       child: const Text('Listo'),
+                    ),
+                  if (step.advance == TutorialAdvance.exercise)
+                    FilledButton(
+                      onPressed: _checking ? null : () => _review(step),
+                      child: Text(_checking ? 'Revisando…' : 'Revisar'),
                     ),
                   if (step.advance == TutorialAdvance.button)
                     FilledButton(

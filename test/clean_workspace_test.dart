@@ -79,6 +79,25 @@ void main() {
     }
   });
 
+  test('the examples of a normal workspace have neutral names', () async {
+    final db = await SQLLiteDatabaseProvider.open('default');
+    Future<List<String>> names(String sql) async =>
+        [for (final r in await db.rawQuery(sql)) r.values.first as String];
+
+    final sequences = await names('SELECT name FROM sequences');
+    final stations = await names('SELECT name FROM MACHINE_TYPES');
+    final machines = await names('SELECT machine_name FROM MACHINES');
+    final jobs = await names('SELECT job_name FROM jobs');
+
+    expect(sequences, everyElement(matches(RegExp(r'^Secuencia \d+$'))));
+    expect(stations, everyElement(matches(RegExp(r'^Estación \d+$'))));
+    expect(machines, everyElement(matches(RegExp(r'^Máquina \d+$'))));
+    expect(jobs, everyElement(matches(RegExp(r'^Trabajo \d+$'))));
+    // The names stay different from each other (the ids are kept).
+    expect(machines.toSet().length, machines.length);
+    expect(sequences.toSet().length, sequences.length);
+  });
+
   test('a normal workspace keeps its examples', () async {
     final db = await SQLLiteDatabaseProvider.open('default');
     expect(await _count(db, 'MACHINES'), greaterThan(0));

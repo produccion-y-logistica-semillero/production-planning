@@ -66,6 +66,25 @@ class SQLLiteDatabaseProvider {
     await batch.commit(noResult: true);
   }
 
+  /// Gives the seeded examples neutral names ("Secuencia 1", "Estación 2",
+  /// "Máquina 3"...) in place of the bakery and textile ones, which told a new
+  /// user nothing. The ids are kept, so every relation stays intact.
+  static Future<void> _genericizeExampleNames(Database db) async {
+    final batch = db.batch();
+    batch.execute(
+        "UPDATE MACHINE_TYPES SET name = 'Estación ' || machine_type_id, "
+        "description = ''");
+    batch.execute(
+        "UPDATE MACHINES SET machine_name = 'Máquina ' || machine_id");
+    batch.execute(
+        "UPDATE sequences SET name = 'Secuencia ' || sequence_id");
+    batch.execute("UPDATE jobs SET job_name = 'Trabajo ' || job_id");
+    batch.execute("UPDATE tasks SET description = ''");
+    batch.execute(
+        "UPDATE MACHINE_INACTIVITIES SET name = 'Inactividad ' || inactivity_id");
+    await batch.commit(noResult: true);
+  }
+
   /// Opens (creating it if needed) the database of [workspace]. A new
   /// database is seeded with example data unless [seedExamples] is false,
   /// which leaves only the catalogs (used by the guided tutorial).
@@ -1409,7 +1428,11 @@ class SQLLiteDatabaseProvider {
         });
 
         await batch.commit(noResult: true);
-        if (!seedExamples) await _clearExampleData(db);
+        if (seedExamples) {
+          await _genericizeExampleNames(db);
+        } else {
+          await _clearExampleData(db);
+        }
       },
       onUpgrade: (Database db, int oldVersion, int newVersion) async {
         // NOTE: migrations run in order from oldVersion up to newVersion.

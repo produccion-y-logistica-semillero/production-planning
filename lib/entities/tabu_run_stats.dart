@@ -49,7 +49,7 @@ class TabuRunStats {
   /// Mejora de [objective] respecto al punto de partida, en porcentaje.
   double get improvementPercent => initialValue == 0
       ? 0.0
-      : (initialValue - bestValue) * 100 / initialValue;
+      : (initialValue - bestValue) * 100 / initialValue.abs();
 
   /// Costo promedio de una iteracion, en milisegundos.
   int get msPerIteration =>

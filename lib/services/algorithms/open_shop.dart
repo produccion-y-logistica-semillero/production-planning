@@ -119,30 +119,68 @@ class _OpenShopOp {
   }) : key = '${job.jobId}.$taskId';
 }
 
+/// Una operación ya puesta en la línea de tiempo de su máquina. Igual que
+/// _FlexibleJobSlot en flexible_job_shop.dart.
+class _OpenShopSlot {
+  final int opId;
+
+  /// Cuándo quedó lista por su job (fin de su operación anterior si el job
+  /// es libre, o de sus predecesoras). No cambia aunque después se inserten
+  /// otras operaciones en la máquina.
+  final DateTime ready;
+  final _OpenShopPlacedOp placed;
+
+  /// dbJobId del último job con estado (A-J) en la máquina DESPUÉS de esta
+  /// operación, como _machineLastJob: de él parte el setup siguiente.
+  final int? lastJobAfter;
+
+  const _OpenShopSlot(this.opId, this.ready, this.placed, this.lastJobAfter);
+
+  DateTime get end => placed.schedule.completionTime;
+}
+
 /// Estado de las máquinas durante un _decode: lo mismo que el lazo de
 /// _schedule guarda en machinesAvailability, _machineLastJob y
 /// _machineContinuousUsage, pero local, para evaluar vecinos sin tocar la
 /// clase. Un checkpoint es una copia de este estado.
+///
+/// Guarda la línea de tiempo completa de cada máquina (sus operaciones
+/// ordenadas por inicio), porque el decodificador activo necesita ver los
+/// huecos. Fin, último job y racha salen de la última operación de cada
+/// línea. Las listas nunca se modifican en sitio (cada cambio pone una
+/// lista nueva), así que un checkpoint es una copia del mapa.
 class _OpenShopDecodeState {
-  final Map<int, DateTime> machineFree;
+  final Map<int, DateTime> initialAvailability;
+  final Map<int, List<_OpenShopSlot>> timelines;
 
-  /// dbJobId del último job con estado (A-J) en la máquina, como
-  /// _machineLastJob: de él parte el setup siguiente.
-  final Map<int, int?> lastJob;
-  final Map<int, Duration> usage;
+  _OpenShopDecodeState(this.initialAvailability, this.timelines);
 
-  _OpenShopDecodeState(this.machineFree, this.lastJob, this.usage);
-
-  _OpenShopDecodeState.initial(Map<int, DateTime> initialAvailability)
-      : machineFree = Map<int, DateTime>.from(initialAvailability),
-        lastJob = {},
-        usage = {};
+  _OpenShopDecodeState.initial(this.initialAvailability) : timelines = {};
 
   _OpenShopDecodeState copy() => _OpenShopDecodeState(
-        Map<int, DateTime>.from(machineFree),
-        Map<int, int?>.from(lastJob),
-        Map<int, Duration>.from(usage),
-      );
+      initialAvailability, Map<int, List<_OpenShopSlot>>.from(timelines));
+
+  /// Fin de la última operación de cada máquina (o su disponibilidad
+  /// inicial). Arma un mapa nuevo en cada llamada: no llamarlo dentro de
+  /// un comparador.
+  Map<int, DateTime> get machineFree => {
+        ...initialAvailability,
+        for (final e in timelines.entries)
+          if (e.value.isNotEmpty) e.key: e.value.last.end,
+      };
+
+  /// Último job con estado en cada máquina, como _machineLastJob.
+  Map<int, int?> get lastJob => {
+        for (final e in timelines.entries)
+          if (e.value.isNotEmpty && e.value.last.lastJobAfter != null)
+            e.key: e.value.last.lastJobAfter,
+      };
+
+  /// Racha de uso continuo con que queda cada máquina.
+  Map<int, Duration> get usage => {
+        for (final e in timelines.entries)
+          if (e.value.isNotEmpty) e.key: e.value.last.placed.usageAfter,
+      };
 }
 
 /// Una operación ya decodificada en su máquina, con los datos con que se
@@ -162,9 +200,11 @@ typedef _OpenShopPlacedOp = ({
 /// Una solución del TABU Open Shop: (MA, π), sus checkpoints y lo que dejó
 /// el decode.
 ///
-/// - [pi]: todas las operaciones (por opId). El orden de una máquina es el
-///   orden en que aparecen sus operaciones en π, y la ruta de un job libre
-///   también. Los jobs con dependencies respetan su grafo.
+/// - [pi]: todas las operaciones (por opId). La ruta de un job libre es el
+///   orden en que aparecen sus operaciones en π. Los jobs con dependencies
+///   respetan su grafo. Con el decodificador activo, el orden de una
+///   máquina ya no es necesariamente el de π: una operación tardía en π
+///   puede caer en un hueco anterior.
 /// - [ma]: opId → máquina asignada, dentro de las de su estación.
 /// - [checkpoints][k]: estado de las máquinas justo antes de π[k]; sirve
 ///   para cualquier vecino que comparta π[0..k−1] y sus máquinas.
@@ -182,7 +222,7 @@ class _OpenShopTabuSolution {
         ma = [],
         checkpoints = [],
         placed = List<_OpenShopPlacedOp?>.filled(opCount, null),
-        finalState = _OpenShopDecodeState({}, {}, {}),
+        finalState = _OpenShopDecodeState({}, {}),
         schedule = [],
         cost = const _OpenShopTabuCost(0, 0);
 
@@ -224,6 +264,12 @@ class _OpenShopTabuContext {
   final List<List<int>> predecessors;
   final List<List<int>> successors;
 
+  /// true → _decode es activo: cada operación entra en el primer hueco de
+  /// su máquina donde quepa sin mover a nadie. false → semi-activo, siempre
+  /// al final de la máquina. Es false solo con anticipo (Σ Ej): ahí terminar
+  /// antes AUMENTA el objetivo, así que rellenar huecos empeora.
+  final bool activeDecode;
+
   const _OpenShopTabuContext({
     required this.objective,
     required this.initialAvailability,
@@ -233,6 +279,7 @@ class _OpenShopTabuContext {
     required this.freeJob,
     required this.predecessors,
     required this.successors,
+    required this.activeDecode,
   });
 }
 
@@ -246,8 +293,14 @@ class _OpenShopTabuMove {
   /// i_min: primera posición de π que cambia.
   final int from;
 
-  /// intra:(u,v) o inter:u:Ma_Mb.
+  /// Lo que se revisa en el filtro tabú: intra:(u,v) o inter:u:Mb.
   final String attribute;
+
+  /// Se registra al aplicar y veta el movimiento inverso, igual que en
+  /// flexible_job_shop.dart. intra: el mismo par
+  /// (u,v). inter: inter:u:Ma, es decir, que u vuelva a su máquina de
+  /// origen.
+  final String tabuOnApply;
   final _OpenShopTabuCost cost;
 
   const _OpenShopTabuMove({
@@ -256,6 +309,7 @@ class _OpenShopTabuMove {
     required this.ma,
     required this.from,
     required this.attribute,
+    required this.tabuOnApply,
     required this.cost,
   });
 }
@@ -1073,7 +1127,7 @@ class OpenShop {
       // candidate at all — same policy as selectNext in dynamic_dispatch.dart.
       SchedulingHorizonException? pricingFailure;
 
-      // Recopilar todas las operaciones candidatas (no completadas)
+      // Recopilar todas las operaciones candidatas (no completadas)y
       for (var job in inputJobs) {
         final completed = completedOperations[job.jobId]!;
         final compTimes = taskCompletionTimes[job.jobId]!;
@@ -1292,7 +1346,7 @@ class OpenShop {
     );
   }
 
-  // ── TABU: (MA, π) con decodificador semi-activo ───────────────────────────
+  // ── TABU: (MA, π) con decodificador activo ────────────────────────────────
   //
   // Misma codificación que el TABU de FJSP (Brandimarte 1993; Pezzella et
   // al. 2008), con la diferencia propia del open shop: un job libre no tiene
@@ -1301,16 +1355,19 @@ class OpenShop {
   //      operation.value2), y
   //   π ordena todas las operaciones. Solo los jobs con dependencies imponen
   //      precedencias; las operaciones de un job libre van en cualquier orden.
-  // _decode recorre π y pone cada operación en su máquina de MA lo antes
-  // posible: max(job listo, máquina libre), con setup e interrupciones por el
-  // PreemptionEngine — el mismo cálculo que el lazo de _schedule —, donde
-  // "job listo" es, como en getJobReadyTime:
-  //   job libre       → fin de su operación anterior en π (una máquina a la vez);
-  //   job con flechas → fin de sus predecesoras.
+  // _decode recorre π y pone cada operación en su máquina de MA, con setup e
+  // interrupciones por el PreemptionEngine (el mismo cálculo que el lazo de
+  // _schedule): primero busca el primer hueco de la máquina donde quepa sin
+  // mover el proceso de nadie (_placeActive); si no hay, va al final, en
+  // max(job listo, máquina libre). Con anticipo es semi-activo (siempre al
+  // final). "Job listo" es, como en getJobReadyTime:
+  //   job libre            → fin de su operación anterior en π;
+  //   job con dependencies → máximo entre ese fin y el de sus predecesoras.
+  // En los dos casos el job está en una sola máquina a la vez.
   // Dos ramas por iteración:
   //   secuencia y ruta (primera mejora): u se adelanta delante de otra
   //         operación v de SU máquina (cambia la SECUENCIA de la máquina) o
-  //         de SU job, si es libre (cambia la RUTA del job).
+  //         de SU job (cambia la RUTA del job).
   //   máquina (mejor mejora): u, de uno de los jobs que más pesan en el
   //         objetivo, pasa a otra máquina Mb de su misma estación y se prueba
   //         en los k+1 huecos de Mb → cambia la ASIGNACIÓN.
@@ -1328,12 +1385,29 @@ class OpenShop {
     final _OpenShopTabuContext ctx = _buildTabuContext(objective);
     final int opCount = ctx.ops.length;
 
+    // Tardanza promedio se busca como Σ Tj (mismo orden entre horarios, sin
+    // redondear en cada vecino) y solo se divide entre n al mostrarla.
+    final int jobCount = inputJobs.length;
+    int reported(_OpenShopTabuCost cost) =>
+        objective == TabuObjective.averageTardiness && jobCount > 0
+            ? (cost.value / jobCount).round()
+            : cost.value;
+
     // Llegan desde la interfaz; se acotan igual que en máquinas paralelas.
     final int maxIterations = params.maxIterations.clamp(1, 100000);
     final int intraAttempts = params.intraAttempts.clamp(1, 100000);
     final int interSamples = params.interJobSamples.clamp(1, max(1, opCount));
     final int maxDestinations = params.maxDestinations.clamp(1, 100);
     final int timeBudgetMs = params.timeBudgetMs.clamp(100, 600000);
+
+    // La rama inter-máquina solo existe si alguna operación
+    // tiene más de una máquina en su estación (Flexible Open Shop). En Open
+    // Shop normal ninguna la tiene: _bestInterMove siempre devolvería null,
+    // así que no se llama y la iteración solo usa la rama intra. Los campos
+    // interJobSamples y maxDestinations quedan sin uso (el diálogo los
+    // oculta para este ambiente).
+    final bool hasInterBranch =
+        ctx.ops.any((op) => op.durations.length > 1);
 
     const int minTenure = 5;
     const int maxTenure = 12;
@@ -1344,7 +1418,9 @@ class OpenShop {
     // ── Semillas: correr cada regla non-delay (_resetSchedule + _scheduleBy) ─
     // Orden fijo: si dos semillas empatan en valor y en flujo, gana la que
     // aparece primero. MWR y LWR entran porque son las reglas clásicas del
-    // open shop (trabajo restante del job).
+    // open shop (trabajo restante del job). Solo corren las que
+    // _seedPlanFor elige para el objetivo.
+    final Set<String> plan = _seedPlanFor(objective);
     final Map<String, void Function()> seeds = {
       'SPT': scheduleOpenShopSPT,
       'LPT': scheduleOpenShopLPT,
@@ -1356,7 +1432,7 @@ class OpenShop {
       'ATCS': scheduleOpenShopATCS,
       'MWR': scheduleOpenShopMWR,
       'LWR': scheduleOpenShopLWR,
-    };
+    }..removeWhere((name, _) => !plan.contains(name));
 
     _OpenShopTabuSolution? seedBest;
     String? seedBestName;
@@ -1406,9 +1482,9 @@ class OpenShop {
       }
       final String mismatch = candidate.cost.compareTo(ruleCost) == 0
           ? ''
-          : ' · AVISO: la regla daba ${ruleCost.value}';
+          : ' · AVISO: la regla daba ${reported(ruleCost)}';
       print('[TABU OS semilla $seedNumber] regla=${seed.key} · '
-          '${objective.label}=${candidate.cost.value} ${objective.unit} '
+          '${objective.label}=${reported(candidate.cost)} ${objective.unit} '
           '(flujo ${candidate.cost.flow} min)$mismatch');
       if (seedBest == null || candidate.cost < seedBest.cost) {
         seedBest = candidate;
@@ -1430,8 +1506,8 @@ class OpenShop {
         elapsedMs: 0,
         timeBudgetMs: timeBudgetMs,
         objective: objective,
-        initialValue: ruleBestCost!.value,
-        bestValue: ruleBestCost.value,
+        initialValue: reported(ruleBestCost!),
+        bestValue: reported(ruleBestCost),
         stoppedByTime: false,
       );
       print('[TABU OS] ninguna semilla completa: se deja $ruleBestName');
@@ -1440,6 +1516,44 @@ class OpenShop {
 
     // ── Mejor semilla: current = best, con sus checkpoints ─────────────────
     _OpenShopTabuSolution best = seedBest;
+
+    // Las semillas se calculan siempre (quedan en el log como referencia).
+    // Con randomStart, current y best arrancan en un (MA, π) al azar, igual
+    // que en máquinas paralelas, FFS y FJSP: el "% de mejora" se mide contra
+    // él.
+    //   π  = las operaciones barajadas y luego reordenadas lo mínimo para
+    //        respetar el grafo de los jobs con dependencies
+    //        (_respectPrecedence). En un job libre el orden barajado ES su
+    //        ruta: open shop puro.
+    //   MA = para cada operación, una máquina al azar de SU estación.
+    // Random(seed + 1), aparte del de la búsqueda: misma seed → mismo
+    // (MA, π), reproducible para la sustentación.
+    if (params.randomStart) {
+      final Random startRandom = Random(params.seed + 1);
+      final List<int> shuffled = List<int>.generate(opCount, (k) => k)
+        ..shuffle(startRandom);
+      final List<int> randomPi = _respectPrecedence(ctx, shuffled);
+      final List<int> randomMa = [
+        for (final _OpenShopOp op in ctx.ops)
+          op.durations.keys
+              .elementAt(startRandom.nextInt(op.durations.length)),
+      ];
+      final _OpenShopTabuSolution randomSolution =
+          _OpenShopTabuSolution.empty(opCount);
+      try {
+        randomSolution.cost =
+            _decode(ctx, randomSolution, randomPi, randomMa, 0, save: true);
+        best = randomSolution;
+        seedBestName = 'ALEATORIA';
+        print('[TABU OS] arranque aleatorio · '
+            '${objective.label}=${reported(randomSolution.cost)} '
+            '${objective.unit} (flujo ${randomSolution.cost.flow} min)');
+      } on SchedulingHorizonException {
+        print('[TABU OS] el (MA, π) aleatorio no cabe en el calendario; '
+            'arranca desde la mejor semilla');
+      }
+    }
+
     _OpenShopTabuSolution current = best.copy();
     final _OpenShopTabuCost initialCost = best.cost;
 
@@ -1449,6 +1563,12 @@ class OpenShop {
     int iter = 0;
     bool intensifying = false;
     bool timeUp() => watch.elapsedMilliseconds >= timeBudgetMs;
+
+    // Con makespan u ociosidad (que depende del Cmax), la rama intra prueba
+    // primero las operaciones del camino crítico de current: son las únicas
+    // cuyo cambio puede bajar el Cmax. Es un orden, no un filtro.
+    final bool focusCritical = objective == TabuObjective.makespan ||
+        objective == TabuObjective.idle;
 
     // Termina la preparación: desde aquí corre el presupuesto de tiempo.
     setupWatch.stop();
@@ -1470,19 +1590,23 @@ class OpenShop {
         random: random,
         maxAttempts: intraAttempts,
         timeUp: timeUp,
+        critical:
+            focusCritical ? _criticalOps(ctx, current) : const <int>{},
       );
-      // Rama máquina (coral).
-      final _OpenShopTabuMove? interMove = _bestInterMove(
-        ctx: ctx,
-        current: current,
-        pos: pos,
-        tabuList: tabuList,
-        iter: iter,
-        bestCost: best.cost,
-        samples: interSamples,
-        maxDestinations: maxDestinations,
-        timeUp: timeUp,
-      );
+      // Rama máquina (coral). Solo en Flexible Open Shop.
+      final _OpenShopTabuMove? interMove = hasInterBranch
+          ? _bestInterMove(
+              ctx: ctx,
+              current: current,
+              pos: pos,
+              tabuList: tabuList,
+              iter: iter,
+              bestCost: best.cost,
+              samples: interSamples,
+              maxDestinations: maxDestinations,
+              timeUp: timeUp,
+            )
+          : null;
 
       // ── Mejor vecino admisible: valor → flujo → primero encontrado ──
       // intra se evalúa primero, así que gana los empates.
@@ -1510,6 +1634,9 @@ class OpenShop {
             ? shortTenure
             : minTenure + random.nextInt(maxTenure - minTenure + 1);
         tabuList[chosen.attribute] = iter + tenure;
+        // Veta el movimiento inverso: en inter, que u vuelva a su máquina
+        // de origen.
+        tabuList[chosen.tabuOnApply] = iter + tenure;
         moveFrequency[chosen.attribute] =
             (moveFrequency[chosen.attribute] ?? 0) + 1;
         if (iter % 25 == 0) {
@@ -1582,23 +1709,35 @@ class OpenShop {
       elapsedMs: watch.elapsedMilliseconds,
       timeBudgetMs: timeBudgetMs,
       objective: objective,
-      initialValue: initialCost.value,
-      bestValue: best.cost.value,
+      initialValue: reported(initialCost),
+      bestValue: reported(best.cost),
       stoppedByTime: opCount > 1 && iter < maxIterations,
     );
-    final String mejora = initialCost.value == 0
-        ? '0.0'
-        : ((initialCost.value - best.cost.value) * 100 / initialCost.value)
-            .toStringAsFixed(1);
+    // improvementPercent divide entre |inicial|: sirve también para Lmax < 0.
+    final String mejora = tabuStats!.improvementPercent.toStringAsFixed(1);
     print('[TABU OS] jobs=${inputJobs.length} · operaciones=$opCount · '
         'libres=${ctx.freeJob.where((free) => free).length} · '
-        'semilla ganadora=$seedBestName · iteraciones=$iter/$maxIterations · '
+        'semilla ganadora=$seedBestName · semillas evaluadas=${seeds.length} · '
+        'arranque aleatorio=${params.randomStart} · '
+        'iteraciones=$iter/$maxIterations · '
         'semillas ${setupWatch.elapsedMilliseconds} ms · '
         'busqueda ${watch.elapsedMilliseconds} ms');
-    print('[TABU OS] ${objective.label}: ${initialCost.value} → '
-        '${best.cost.value} ${objective.unit} ($mejora% de mejora) · '
+    print('[TABU OS] ${objective.label}: ${reported(initialCost)} → '
+        '${reported(best.cost)} ${objective.unit} ($mejora% de mejora) · '
         'flujo total: ${initialCost.flow} → ${best.cost.flow} min');
   }
+
+
+  Set<String> _seedPlanFor(TabuObjective objective) => switch (objective) {
+        TabuObjective.totalFlow => {'SPT', 'LWR', 'ATCS'},
+        TabuObjective.makespan || TabuObjective.idle => {'MWR', 'SPT', 'FIFO'},
+        TabuObjective.totalTardiness ||
+        TabuObjective.averageTardiness => {'ATCS', 'EDD', 'SPT'},
+        TabuObjective.totalWeightedTardiness => {'WSPT', 'ATCS', 'EDD'},
+        TabuObjective.tardyJobs => {'LWR', 'EDD', 'SPT', 'ATCS'},
+        TabuObjective.maxLateness => {'MS', 'EDD', 'ATCS'},
+        TabuObjective.totalEarliness => {'CR', 'MS', 'MWR'},
+      };
 
   /// Deja el horario como estaba al terminar el constructor y antes de
   /// correr cualquier regla, para que cada semilla del TABU arranque del
@@ -1623,29 +1762,62 @@ class OpenShop {
     Map<int, DateTime> releaseByJob, [
     List<OpenShopOutput>? schedule,
   ]) {
+    // w_j = prioridad del job, igual que en Parallel, FFS y FJSP.
+    final Map<int, int> weightByJob = {
+      for (final job in inputJobs) job.jobId: job.priority,
+    };
     Duration flow = Duration.zero;
     Duration tardiness = Duration.zero;
+    Duration weightedTardiness = Duration.zero;
     Duration earliness = Duration.zero;
+    Duration busy = Duration.zero;
+    int? maxLatenessMinutes;
     int tardyJobs = 0;
     DateTime lastEnd = startDate;
     for (final out in schedule ?? output) {
       final DateTime release = releaseByJob[out.jobId] ?? startDate;
       flow += out.endTime.difference(release); // C_j − r_j
       if (out.endTime.isAfter(out.dueDate)) {
-        tardiness += out.endTime.difference(out.dueDate); // max(0, C_j − d_j)
+        final Duration late = out.endTime.difference(out.dueDate);
+        tardiness += late; // max(0, C_j − d_j)
+        weightedTardiness += late * (weightByJob[out.jobId] ?? 1); // w_j·T_j
         tardyJobs++; // U_j
       } else {
         earliness += out.dueDate.difference(out.endTime); // max(0, d_j − C_j)
       }
+      final int lateness =
+          out.endTime.difference(out.dueDate).inMinutes; // L_j = C_j − d_j
+      if (maxLatenessMinutes == null || lateness > maxLatenessMinutes) {
+        maxLatenessMinutes = lateness;
+      }
       if (out.endTime.isAfter(lastEnd)) lastEnd = out.endTime; // C_max
+      // Ocupación de las máquinas: proceso + setup de cada operación.
+      for (final segments in out.segmentsByTask.values) {
+        for (final seg in segments) {
+          busy += seg.duration;
+        }
+      }
+      for (final segments in out.setupSegmentsByTask.values) {
+        for (final seg in segments) {
+          busy += seg.duration;
+        }
+      }
     }
     final int flowMinutes = flow.inMinutes;
+    final int cmaxMinutes = lastEnd.difference(startDate).inMinutes;
     final int value = switch (objective) {
       TabuObjective.totalFlow => flowMinutes,
-      TabuObjective.makespan => lastEnd.difference(startDate).inMinutes,
+      TabuObjective.makespan => cmaxMinutes,
       TabuObjective.totalTardiness => tardiness.inMinutes,
       TabuObjective.tardyJobs => tardyJobs,
       TabuObjective.totalEarliness => earliness.inMinutes,
+      TabuObjective.totalWeightedTardiness => weightedTardiness.inMinutes,
+      // Se busca con Σ Tj; tabuSearchRule divide entre n al reportar.
+      TabuObjective.averageTardiness => tardiness.inMinutes,
+      TabuObjective.maxLateness => maxLatenessMinutes ?? 0,
+      // m · Cmax − Σ ocupación, con m = todas las máquinas de la orden.
+      TabuObjective.idle =>
+        machinesAvailability.length * cmaxMinutes - busy.inMinutes,
     };
     return _OpenShopTabuCost(value, flowMinutes);
   }
@@ -1702,6 +1874,7 @@ class OpenShop {
       freeJob: freeJob,
       predecessors: predecessors,
       successors: successors,
+      activeDecode: objective != TabuObjective.totalEarliness,
     );
   }
 
@@ -1806,19 +1979,27 @@ class OpenShop {
   /// máquinas deben coincidir con [base]; se restaura base.checkpoints[from]
   /// y solo se re-simula el sufijo.
   ///
-  /// Cada operación arranca en max(job listo, máquina libre), ajustado al
-  /// turno, y se precia con _priceOperationTabu: el mismo cálculo que el lazo
-  /// de _schedule, sobre un _OpenShopDecodeState local. "Job listo" se
-  /// calcula igual que getJobReadyTime en _schedule:
+  /// Cada operación va al primer hueco de su máquina donde quepa desde que
+  /// su job está listo o, si no hay, al final en max(job listo, máquina
+  /// libre) (_placeActive; con anticipo siempre al final). Se precia con
+  /// _priceOperationTabu: el mismo cálculo que el lazo de _schedule, sobre un
+  /// _OpenShopDecodeState local. "Job listo" se calcula igual que
+  /// getJobReadyTime en _schedule:
   ///   job libre       → jobFree: fin de su última operación ya puesta
   ///                     (jobAvailability en _schedule);
-  ///   job con flechas → máximo entre su liberación y el fin de sus
-  ///                     predecesoras.
+  ///   job con flechas → máximo entre jobFree y el fin de sus predecesoras:
+  ///                     también una máquina a la vez, porque el job es una
+  ///                     sola pieza física.
   /// Ambos se reconstruyen del prefijo, así que el checkpoint solo guarda el
   /// estado de las máquinas.
   ///
   /// save: false → no toca [base] (evaluar un vecino).
   /// save: true  → [base] pasa a ser (MA, π) con sus checkpoints nuevos.
+  ///
+  /// El costo sale de [placed] con _costFromPlaced, sin armar el horario.
+  /// _tabuSchedule solo corre con save: true, que es cuando alguien lo va a
+  /// leer (_bestInterMove y el commit): los vecinos que se evalúan y
+  /// descartan no lo pagan.
   _OpenShopTabuCost _decode(
     _OpenShopTabuContext ctx,
     _OpenShopTabuSolution base,
@@ -1837,7 +2018,7 @@ class OpenShop {
         save ? base.placed : List<_OpenShopPlacedOp?>.from(base.placed);
 
     // Fin de cada operación del prefijo (por job y tarea) y momento en que
-    // cada job libre queda desocupado.
+    // cada job queda desocupado.
     final List<Map<int, DateTime>> completion =
         List.generate(ctx.opsByJob.length, (_) => <int, DateTime>{});
     final List<DateTime> jobFree = [
@@ -1864,56 +2045,301 @@ class OpenShop {
         // Una máquina a la vez: espera a que termine su operación anterior.
         jobReady = jobFree[op.jobIndex];
       } else {
-        jobReady = op.job.availableDate;
+
+        jobReady = jobFree[op.jobIndex];
         for (final int p in ctx.predecessors[opId]) {
           final DateTime? predEnd = completion[op.jobIndex][ctx.ops[p].taskId];
           if (predEnd != null && predEnd.isAfter(jobReady)) jobReady = predEnd;
         }
       }
-      final DateTime machineFree = state.machineFree[machineId] ?? startDate;
-      final DateTime earliest =
-          machineFree.isAfter(jobReady) ? machineFree : jobReady;
-      final DateTime start = _adjustForWorkingSchedule(earliest);
-      final int? previousJob = state.lastJob[machineId];
-      final Duration priorUsage = state.usage[machineId] ?? Duration.zero;
-
-      // Misma operación, misma máquina y mismos datos que en el decode
-      // anterior → mismo resultado: se reutiliza. Un movimiento solo cambia
-      // las operaciones a las que alcanza (su máquina, su job y lo que
-      // empuje); el resto del sufijo se copia en vez de re-preciarse.
-      final _OpenShopPlacedOp? previous = placed[opId];
-      final _OpenShopPlacedOp result = previous != null &&
-              previous.machineId == machineId &&
-              previous.start == start &&
-              previous.previousJob == previousJob &&
-              previous.priorUsage == priorUsage
-          ? previous
-          : _placeOperation(op, machineId, start, previousJob, priorUsage);
-      final DateTime end = result.schedule.completionTime;
-
-      state.machineFree[machineId] = end;
-      state.usage[machineId] = result.usageAfter;
-      // Igual que _schedule: un job sin estado en esta máquina la deja en el
-      // estado en que la encontró.
-      if (jobStates == null || jobStates![op.job.dbJobId]?[machineId] != null) {
-        state.lastJob[machineId] = op.job.dbJobId;
-      }
+      // Hueco o final de la máquina (_placeActive). _priceSlot reutiliza
+      // placed[opId] (la colocación que tenía esta operación en [base]) si
+      // llega a la misma máquina con el mismo inicio, el mismo último job y
+      // la misma racha.
+      final _OpenShopSlot slot =
+          _placeActive(ctx, state, opId, machineId, jobReady, placed[opId]);
+      final DateTime end = slot.end;
       completion[op.jobIndex][op.taskId] = end;
       jobFree[op.jobIndex] = end;
-      placed[opId] = result;
+      placed[opId] = slot.placed;
     }
 
-    final List<OpenShopOutput> schedule = _tabuSchedule(ctx, placed);
-    final _OpenShopTabuCost cost =
-        _seedCost(ctx.objective, ctx.releaseByJob, schedule);
+    // Meter una operación en un hueco re-precia las que siguen en esa
+    // máquina: su proceso no se mueve, pero su setup puede cambiar. Por eso
+    // placed sale de las líneas de tiempo finales, que tienen esos setups
+    // actualizados; la ociosidad los suma.
+    for (final List<_OpenShopSlot> line in state.timelines.values) {
+      for (final _OpenShopSlot slot in line) {
+        placed[slot.opId] = slot.placed;
+      }
+    }
+
+    // Costo sin armar el horario.
+    final _OpenShopTabuCost cost = _costFromPlaced(ctx, placed);
     if (save) {
       base.pi = pi;
       base.ma = ma;
       base.finalState = state;
-      base.schedule = schedule;
+      base.schedule = _tabuSchedule(ctx, placed);
       base.cost = cost;
+      // En debug y en los tests (no en release): el costo rápido tiene que
+      // ser idéntico a _seedCost sobre el horario armado.
+      assert(
+        _seedCost(ctx.objective, ctx.releaseByJob, base.schedule)
+                .compareTo(cost) ==
+            0,
+        '_costFromPlaced no coincide con _seedCost',
+      );
     }
     return cost;
+  }
+
+  /// Pone la operación [opId] en [machineId]. Copia de
+  /// _placeActive en flexible_job_shop.dart.
+  ///
+  /// Con ctx.activeDecode, busca el primer hueco de la línea de tiempo de
+  /// la máquina donde quepa desde [ready] sin mover el proceso de ninguna
+  /// operación ya puesta. Si no cabe en ningún hueco (o el decodificador es
+  /// semi-activo, con anticipo), va al final en max(ready, máquina libre):
+  /// exactamente lo que hacía el decode de antes.
+  ///
+  /// [cached]: la colocación que tenía esta operación en [base]; ver
+  /// _priceSlot.
+  _OpenShopSlot _placeActive(
+    _OpenShopTabuContext ctx,
+    _OpenShopDecodeState state,
+    int opId,
+    int machineId,
+    DateTime ready,
+    _OpenShopPlacedOp? cached,
+  ) {
+    final _OpenShopOp op = ctx.ops[opId];
+    final Duration duration = op.durations[machineId]!;
+    final List<_OpenShopSlot> line =
+        state.timelines[machineId] ?? const <_OpenShopSlot>[];
+    final DateTime initialFree =
+        state.initialAvailability[machineId] ?? startDate;
+
+    // ── Huecos: antes de la primera operación y entre cada par ──
+    if (ctx.activeDecode) {
+      for (int i = 0; i < line.length; i++) {
+        final _OpenShopSlot? prev = i == 0 ? null : line[i - 1];
+        final DateTime gapStart = prev?.end ?? initialFree;
+        final DateTime earliest = ready.isAfter(gapStart) ? ready : gapStart;
+        // Poda barata: si ni el proceso solo cabe antes de que empiece el
+        // proceso de line[i], no vale la pena preciar.
+        if (earliest.add(duration).isAfter(line[i].placed.schedule.startDate)) {
+          continue;
+        }
+        final List<_OpenShopSlot>? inserted = _tryInsert(
+            ctx, line, i, op, opId, machineId, ready, earliest, cached);
+        if (inserted != null) {
+          state.timelines[machineId] = inserted;
+          return inserted[i];
+        }
+      }
+    }
+
+    // ── Sin hueco: al final de la máquina ──
+    final _OpenShopSlot? last = line.isEmpty ? null : line.last;
+    final DateTime freeAt = last?.end ?? initialFree;
+    final DateTime earliest = freeAt.isAfter(ready) ? freeAt : ready;
+    final _OpenShopSlot slot =
+        _priceSlot(op, opId, machineId, ready, earliest, last, cached);
+    state.timelines[machineId] = [...line, slot];
+    return slot;
+  }
+
+  /// Intenta meter [op] en el hueco [i] de [line] (justo
+  /// antes de line[i]). Copia de _tryInsert en flexible_job_shop.dart.
+  /// Devuelve la línea nueva, o null si no cabe o si alguna operación
+  /// siguiente cambiaría su proceso.
+  ///
+  /// Con setups dependientes de la secuencia, meter u entre a y b cambia el
+  /// setup de b (ahora parte del estado de u). Por eso el hueco se valida
+  /// re-preciando las operaciones que siguen: sirve solo si todas conservan
+  /// exactamente su proceso (inicio, fin y cortes). Como ningún proceso ya
+  /// puesto se mueve, las demás máquinas y los jobs siguen valiendo.
+  List<_OpenShopSlot>? _tryInsert(
+    _OpenShopTabuContext ctx,
+    List<_OpenShopSlot> line,
+    int i,
+    _OpenShopOp op,
+    int opId,
+    int machineId,
+    DateTime ready,
+    DateTime earliest,
+    _OpenShopPlacedOp? cached,
+  ) {
+    final _OpenShopSlot? prev = i == 0 ? null : line[i - 1];
+    final _OpenShopSlot slot;
+    try {
+      slot = _priceSlot(op, opId, machineId, ready, earliest, prev, cached);
+    } on SchedulingHorizonException {
+      return null;
+    }
+    if (slot.end.isAfter(line[i].placed.schedule.startDate)) return null;
+
+    // La racha de uso continuo solo cambia tiempos si la máquina tiene tope.
+    final bool usageMatters =
+        _engineFor(machineId).continuousUseCap > Duration.zero;
+
+    final List<_OpenShopSlot> result = [...line.sublist(0, i), slot];
+    _OpenShopSlot before = slot;
+    for (int j = i; j < line.length; j++) {
+      // Si line[j] ya llega con el mismo estado que antes (mismo último job
+      // con estado y, si importa, misma racha), de ahí en adelante nada
+      // cambia: se copia el resto tal cual.
+      if (j > i &&
+          before.lastJobAfter == line[j - 1].lastJobAfter &&
+          (!usageMatters ||
+              before.placed.usageAfter == line[j - 1].placed.usageAfter)) {
+        result.addAll(line.sublist(j));
+        return result;
+      }
+      final _OpenShopSlot old = line[j];
+      final _OpenShopSlot repriced;
+      try {
+        repriced = _priceSlot(
+          ctx.ops[old.opId],
+          old.opId,
+          machineId,
+          old.ready,
+          old.ready.isAfter(before.end) ? old.ready : before.end,
+          before,
+          old.placed,
+        );
+      } on SchedulingHorizonException {
+        return null;
+      }
+      // Su proceso tiene que quedar idéntico; si no, el hueco no sirve.
+      if (!_sameProcessing(repriced.placed.schedule, old.placed.schedule)) {
+        return null;
+      }
+      result.add(repriced);
+      before = repriced;
+    }
+    return result;
+  }
+
+  /// Precia [op] en [machineId] desde [earliest]
+  /// (ajustado al turno), con el estado que dejó [prev] en la máquina (null
+  /// = la máquina sin usar). Copia de _priceSlot en flexible_job_shop.dart,
+  /// más la caché que ya tenía el decode de Open Shop: si [cached] (la
+  /// colocación anterior de esta misma operación) se precio en la misma
+  /// máquina, con el mismo inicio, el mismo último job y la misma racha, el
+  /// resultado es el mismo y se reutiliza sin volver al PreemptionEngine.
+  _OpenShopSlot _priceSlot(
+    _OpenShopOp op,
+    int opId,
+    int machineId,
+    DateTime ready,
+    DateTime earliest,
+    _OpenShopSlot? prev,
+    _OpenShopPlacedOp? cached,
+  ) {
+    final DateTime start = _adjustForWorkingSchedule(earliest);
+    final int? previousJob = prev?.lastJobAfter;
+    final Duration priorUsage = prev?.placed.usageAfter ?? Duration.zero;
+    final _OpenShopPlacedOp placedOp = cached != null &&
+            cached.machineId == machineId &&
+            cached.start == start &&
+            cached.previousJob == previousJob &&
+            cached.priorUsage == priorUsage
+        ? cached
+        : _placeOperation(op, machineId, start, previousJob, priorUsage);
+    // Igual que _schedule: un job sin estado en esta máquina la deja en el
+    // estado en que la encontró.
+    final bool hasState =
+        jobStates == null || jobStates![op.job.dbJobId]?[machineId] != null;
+    return _OpenShopSlot(
+      opId,
+      ready,
+      placedOp,
+      hasState ? op.job.dbJobId : previousJob,
+    );
+  }
+
+  /// Mismo proceso: mismos cortes, con el mismo inicio y fin cada uno.
+  /// Copia de _sameProcessing en flexible_job_shop.dart.
+  static bool _sameProcessing(SegmentedSchedule a, SegmentedSchedule b) {
+    if (a.segments.length != b.segments.length) return false;
+    for (int s = 0; s < a.segments.length; s++) {
+      if (!a.segments[s].start.isAtSameMomentAs(b.segments[s].start) ||
+          !a.segments[s].end.isAtSameMomentAs(b.segments[s].end)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Costo de un decode leído directo de [placed], sin armar los
+  /// OpenShopOutput. Mismas definiciones y mismo orden de cuentas que
+  /// _seedCost sobre el horario de _tabuSchedule (Cj = fin de la última
+  /// operación del job; ocupación = proceso + setup de cada operación), así
+  /// que da el mismo número.
+  _OpenShopTabuCost _costFromPlaced(
+    _OpenShopTabuContext ctx,
+    List<_OpenShopPlacedOp?> placed,
+  ) {
+    Duration flow = Duration.zero;
+    Duration tardiness = Duration.zero;
+    Duration weightedTardiness = Duration.zero;
+    Duration earliness = Duration.zero;
+    Duration busy = Duration.zero;
+    int? maxLatenessMinutes;
+    int tardyJobs = 0;
+    DateTime lastEnd = startDate;
+    for (int j = 0; j < inputJobs.length; j++) {
+      final OpenShopInput job = inputJobs[j];
+      DateTime? end;
+      for (final int opId in ctx.opsByJob[j]) {
+        final _OpenShopPlacedOp? p = placed[opId];
+        if (p == null) continue;
+        final DateTime opEnd = p.schedule.completionTime;
+        if (end == null || opEnd.isAfter(end)) end = opEnd;
+        // Ocupación de las máquinas: proceso + setup de cada operación.
+        for (final seg in p.schedule.segments) {
+          busy += seg.duration;
+        }
+        for (final seg in p.setupSegments) {
+          busy += seg.duration;
+        }
+      }
+      if (end == null) continue; // como _tabuSchedule: job sin operaciones
+      final DateTime release = ctx.releaseByJob[job.jobId] ?? startDate;
+      flow += end.difference(release); // C_j − r_j
+      if (end.isAfter(job.dueDate)) {
+        final Duration late = end.difference(job.dueDate);
+        tardiness += late; // max(0, C_j − d_j)
+        weightedTardiness += late * job.priority; // w_j·T_j
+        tardyJobs++; // U_j
+      } else {
+        earliness += job.dueDate.difference(end); // max(0, d_j − C_j)
+      }
+      final int lateness = end.difference(job.dueDate).inMinutes;
+      if (maxLatenessMinutes == null || lateness > maxLatenessMinutes) {
+        maxLatenessMinutes = lateness;
+      }
+      if (end.isAfter(lastEnd)) lastEnd = end; // C_max
+    }
+    final int flowMinutes = flow.inMinutes;
+    final int cmaxMinutes = lastEnd.difference(startDate).inMinutes;
+    final int value = switch (ctx.objective) {
+      TabuObjective.totalFlow => flowMinutes,
+      TabuObjective.makespan => cmaxMinutes,
+      TabuObjective.totalTardiness => tardiness.inMinutes,
+      TabuObjective.tardyJobs => tardyJobs,
+      TabuObjective.totalEarliness => earliness.inMinutes,
+      TabuObjective.totalWeightedTardiness => weightedTardiness.inMinutes,
+      // Se busca con Σ Tj; tabuSearchRule divide entre n al reportar.
+      TabuObjective.averageTardiness => tardiness.inMinutes,
+      TabuObjective.maxLateness => maxLatenessMinutes ?? 0,
+      // m · Cmax − Σ ocupación, con m = todas las máquinas de la orden.
+      TabuObjective.idle =>
+        machinesAvailability.length * cmaxMinutes - busy.inMinutes,
+    };
+    return _OpenShopTabuCost(value, flowMinutes);
   }
 
   /// Precia [op] en [machineId] desde [start] con _priceOperationTabu — el
@@ -2003,8 +2429,10 @@ class OpenShop {
     machinesAvailability.addAll(solution.finalState.machineFree);
     _machineLastJob.addAll(solution.finalState.lastJob);
     _machineContinuousUsage.addAll(solution.finalState.usage);
-    for (final int opId in solution.pi) {
-      _machineLastSequence[solution.ma[opId]] = ctx.ops[opId].job.sequenceId;
+    for (final entry in solution.finalState.timelines.entries) {
+      if (entry.value.isEmpty) continue;
+      _machineLastSequence[entry.key] =
+          ctx.ops[entry.value.last.opId].job.sequenceId;
     }
     output.addAll(solution.schedule);
     return cost;
@@ -2019,14 +2447,23 @@ class OpenShop {
   /// justo delante de otra operación v, de la más cercana a la más lejana,
   /// cuando v es:
   ///   - de la MISMA MÁQUINA que u → cambia la secuencia de esa máquina;
-  ///   - del MISMO JOB que u, si el job es libre → cambia su ruta (qué
-  ///     operación hace primero).
+  ///   - del MISMO JOB que u → cambia su ruta (qué operación hace primero).
+  ///     En un job con dependencies también cuenta: entre dos operaciones
+  ///     sin flecha, el orden en π decide cuál va primero (una máquina a la
+  ///     vez). La ventana (lo) ya impide pasar u delante de una predecesora.
   /// Las demás v se saltan porque el vecino sería igual a current: mover u
   /// delante de una operación de otra máquina y otro job no cambia ninguna
-  /// secuencia ni ninguna ruta. Por lo mismo, en un job con dependencies el
-  /// "mismo job" no cuenta: sus operaciones sin flecha se pueden solapar y su
-  /// orden relativo en π no cambia nada.
-  /// Devuelve el primero admisible que mejora current.
+  /// secuencia ni ninguna ruta.
+  /// Devuelve el primero admisible que mejora current; si ninguno mejora,
+  /// el menos malo admisible (igual que _bestIntraMove en
+  /// flexible_job_shop.dart). Puede empeorar: así la rama intra también sale
+  /// de un óptimo local. Sin esto, en Open Shop normal (sin rama inter) la
+  /// búsqueda se quedaría quieta en el primer óptimo local hasta la
+  /// perturbación de s2.
+  ///
+  /// [critical]: operaciones del camino crítico de current (vacío salvo con
+  /// makespan u ociosidad). Van primero en el orden de prueba, cada grupo
+  /// barajado; las demás siguen después.
   _OpenShopTabuMove? _bestIntraMove({
     required _OpenShopTabuContext ctx,
     required _OpenShopTabuSolution current,
@@ -2037,17 +2474,32 @@ class OpenShop {
     required Random random,
     required int maxAttempts,
     required bool Function() timeUp,
+    required Set<int> critical,
   }) {
     final List<int> pi = current.pi;
     final List<int> ma = current.ma;
-    final List<int> order = List<int>.from(pi)..shuffle(random);
+    final List<int> shuffled = List<int>.from(pi)..shuffle(random);
+    // Mismo barajado siempre (consume el Random igual, así los demás
+    // objetivos no cambian su secuencia aleatoria); solo se pasan las
+    // críticas adelante.
+    final List<int> order = critical.isEmpty
+        ? shuffled
+        : [
+            for (final int u in shuffled)
+              if (critical.contains(u)) u,
+            for (final int u in shuffled)
+              if (!critical.contains(u)) u,
+          ];
+
+    // Mejor vecino admisible que NO mejora a current: se devuelve solo si
+    // ningún intento mejora.
+    _OpenShopTabuMove? bestNonImproving;
 
     int attempts = 0;
     for (final int u in order) {
       if (attempts >= maxAttempts) break;
       final int m = ma[u];
       final int jobOfU = ctx.ops[u].jobIndex;
-      final bool routeIsFree = ctx.freeJob[jobOfU];
       final int pu = pos[u];
       int lo = 0;
       for (final p in ctx.predecessors[u]) {
@@ -2058,13 +2510,13 @@ class OpenShop {
       for (int k = pu - 1; k >= lo; k--) {
         final int v = pi[k];
         final bool sameMachine = ma[v] == m;
-        final bool sameRoute = routeIsFree && ctx.ops[v].jobIndex == jobOfU;
+        final bool sameRoute = ctx.ops[v].jobIndex == jobOfU;
         if (!sameMachine && !sameRoute) continue;
         if (!counted) {
           counted = true;
           attempts++;
         }
-        if (timeUp()) return null;
+        if (timeUp()) return bestNonImproving;
 
         final List<int> trial = List<int>.from(pi)
           ..removeAt(pu)
@@ -2075,24 +2527,35 @@ class OpenShop {
         } on SchedulingHorizonException {
           continue; // no cabe en el calendario: vecino no factible
         }
-        if (!(cost < current.cost)) continue;
 
+        // El filtro tabú va antes de mirar si mejora: un vecino tabú que no
+        // mejora a best no sirve ni como "menos malo".
         final String attribute = _intraAttribute(ctx, u, v);
         final bool isTabu = (tabuList[attribute] ?? -1) > iter;
         final bool aspiration = cost < bestCost;
         if (isTabu && !aspiration) continue;
 
-        return _OpenShopTabuMove(
+        final _OpenShopTabuMove move = _OpenShopTabuMove(
           isIntra: true,
           pi: trial,
           ma: ma,
           from: k,
           attribute: attribute,
+          tabuOnApply: attribute, // el par no tiene orden
           cost: cost,
         );
+
+        // Primera mejora: el primero que supera a current se devuelve ya.
+        if (cost < current.cost) return move;
+
+        // No mejora: se guarda si es el menos malo hasta ahora.
+        if (bestNonImproving == null || cost < bestNonImproving.cost) {
+          bestNonImproving = move;
+        }
       }
     }
-    return null;
+    // null solo si todos los intentos eran tabú o infactibles.
+    return bestNonImproving;
   }
 
   /// Rama máquina — mejor mejora (coral en el diagrama).
@@ -2119,6 +2582,16 @@ class OpenShop {
     final List<int> ma = current.ma;
 
     // ── Elegir u por apalancamiento: aporte del job al objetivo ──
+    // Lmax: el aporte de un job es Lj − min Lj (≥ 0), así el job que fija
+    // el máximo es el de mayor apalancamiento.
+    final int minLateness = current.schedule.isEmpty
+        ? 0
+        : current.schedule
+            .map((o) => o.endTime.difference(o.dueDate).inMinutes)
+            .reduce(min);
+    final Map<int, int> priorityByJob = {
+      for (final job in inputJobs) job.jobId: job.priority,
+    };
     final Map<int, (int, int)> weightByJob = {};
     for (final out in current.schedule) {
       final DateTime release = ctx.releaseByJob[out.jobId] ?? startDate;
@@ -2126,12 +2599,22 @@ class OpenShop {
       final bool late = out.endTime.isAfter(out.dueDate);
       final int contribution = switch (ctx.objective) {
         TabuObjective.totalFlow => flow,
-        TabuObjective.makespan => out.endTime.difference(startDate).inMinutes,
-        TabuObjective.totalTardiness =>
+        // Ociosidad = m·Cmax − ocupación: se mueve como el makespan.
+        TabuObjective.makespan ||
+        TabuObjective.idle =>
+          out.endTime.difference(startDate).inMinutes,
+        TabuObjective.totalTardiness ||
+        TabuObjective.averageTardiness =>
           late ? out.endTime.difference(out.dueDate).inMinutes : 0,
+        TabuObjective.totalWeightedTardiness => late
+            ? out.endTime.difference(out.dueDate).inMinutes *
+                (priorityByJob[out.jobId] ?? 1)
+            : 0,
         TabuObjective.tardyJobs => late ? 1 : 0,
         TabuObjective.totalEarliness =>
           late ? 0 : out.dueDate.difference(out.endTime).inMinutes,
+        TabuObjective.maxLateness =>
+          out.endTime.difference(out.dueDate).inMinutes - minLateness,
       };
       weightByJob[out.jobId] = (contribution, flow);
     }
@@ -2151,6 +2634,10 @@ class OpenShop {
         return cmp != 0 ? cmp : a.compareTo(b);
       });
 
+    // machineFree es un getter que arma un mapa desde las líneas de tiempo:
+    // se calcula una vez, no en cada comparación.
+    final Map<int, DateTime> machineFree = current.finalState.machineFree;
+
     _OpenShopTabuMove? bestMove;
     for (final int u in flexible.take(samples)) {
       final int machineFrom = ma[u];
@@ -2161,8 +2648,8 @@ class OpenShop {
           .where((m) => m != machineFrom)
           .toList()
         ..sort((a, b) {
-          final int cmp = (current.finalState.machineFree[a] ?? startDate)
-              .compareTo(current.finalState.machineFree[b] ?? startDate);
+          final int cmp = (machineFree[a] ?? startDate)
+              .compareTo(machineFree[b] ?? startDate);
           return cmp != 0 ? cmp : a.compareTo(b);
         });
 
@@ -2199,8 +2686,12 @@ class OpenShop {
             continue; // no cabe en el calendario: vecino no factible
           }
 
+          // Se revisa "llevar u a Mb" y, al aplicar, se veta "llevar u a Ma"
+          // (que regrese a su origen), igual que en FJSP.
           final String attribute =
-              'inter:${ctx.ops[u].key}:${machineFrom}_$machineTo';
+              'inter:${ctx.ops[u].key}:$machineTo'; // llevar u a machineTo
+          final String tabuOnApply =
+              'inter:${ctx.ops[u].key}:$machineFrom'; // al aplicar: no regresa
           final bool isTabu = (tabuList[attribute] ?? -1) > iter;
           final bool aspiration = cost < bestCost;
           if (isTabu && !aspiration) continue;
@@ -2212,6 +2703,7 @@ class OpenShop {
               ma: trialMa,
               from: from,
               attribute: attribute,
+              tabuOnApply: tabuOnApply,
               cost: cost,
             );
           }
@@ -2227,6 +2719,57 @@ class OpenShop {
     final String a = ctx.ops[u].key;
     final String b = ctx.ops[v].key;
     return a.compareTo(b) < 0 ? 'intra:${a}_$b' : 'intra:${b}_$a';
+  }
+
+  /// Operaciones del camino crítico de [solution]: las
+  /// que terminan en el Cmax y, hacia atrás, cada operación que la frenó.
+  /// Una operación x quedó frenada por y si y termina justo cuando x
+  /// empieza (su setup o su proceso) y comparten máquina o job: x no pudo
+  /// empezar antes por culpa de y. Si x empezó tarde por el turno o por un
+  /// mantenimiento, nadie termina justo en su inicio y la cadena se corta
+  /// ahí (es un sesgo para elegir u, no hace falta más precisión).
+  Set<int> _criticalOps(
+    _OpenShopTabuContext ctx,
+    _OpenShopTabuSolution solution,
+  ) {
+    final List<_OpenShopPlacedOp?> placed = solution.placed;
+
+    // Operaciones por instante de fin (en ms), y el Cmax.
+    final Map<int, List<int>> endingAt = {};
+    DateTime? cmax;
+    for (int opId = 0; opId < ctx.ops.length; opId++) {
+      final _OpenShopPlacedOp? p = placed[opId];
+      if (p == null) continue;
+      final DateTime end = p.schedule.completionTime;
+      endingAt.putIfAbsent(end.millisecondsSinceEpoch, () => []).add(opId);
+      if (cmax == null || end.isAfter(cmax)) cmax = end;
+    }
+    if (cmax == null) return const <int>{};
+
+    final List<int> pending = [...endingAt[cmax.millisecondsSinceEpoch]!];
+    final Set<int> critical = {...pending};
+    while (pending.isNotEmpty) {
+      final int x = pending.removeLast();
+      final _OpenShopPlacedOp px = placed[x]!;
+      final DateTime processingStart = px.schedule.startDate;
+      final DateTime effectiveStart = px.setupSegments.isNotEmpty
+          ? px.setupSegments.first.start
+          : processingStart;
+      for (final int t in [
+        effectiveStart.millisecondsSinceEpoch,
+        processingStart.millisecondsSinceEpoch,
+      ]) {
+        for (final int y in endingAt[t] ?? const <int>[]) {
+          if (critical.contains(y)) continue;
+          final bool sameMachine = placed[y]!.machineId == px.machineId;
+          final bool sameJob = ctx.ops[y].jobIndex == ctx.ops[x].jobIndex;
+          if (!sameMachine && !sameJob) continue;
+          critical.add(y);
+          pending.add(y);
+        }
+      }
+    }
+    return critical;
   }
 
   /// Diversificación: [steps] movimientos aleatorios sobre best. Cada uno

@@ -28,7 +28,7 @@ class SQLLiteDatabaseProvider {
 
   /// Schema version of every workspace database. A file with a higher
   /// user_version was made by a newer build and cannot be imported.
-  static const int schemaVersion = 16;
+  static const int schemaVersion = 18;
 
   /// The connection currently open (the active workspace), or null.
   static Database? get current => _database;
@@ -46,6 +46,7 @@ class SQLLiteDatabaseProvider {
 
     _database = await openDatabase(
       path,
+
       version: schemaVersion,
       onCreate: (Database db, int version) async {
         final batch = db.batch();
@@ -471,7 +472,7 @@ class SQLLiteDatabaseProvider {
 
         // 3: Flow Shop
         for (final r in [
-          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 12, 13, 23, 24, 26, 27,
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 21, 12, 13, 23, 24, 25, 26, 27,
         ]) {
           addRule(3, r);
         }
@@ -484,7 +485,7 @@ class SQLLiteDatabaseProvider {
         }
 
         // 5: Job Shop
-        for (final r in [1, 2, 3, 4, 5, 12, 13, 24, 26, 27, 28]) {
+        for (final r in [1, 2, 3, 4, 5, 12, 13, 24, 25, 26, 27, 28]) {
           addRule(5, r);
         }
 
@@ -502,6 +503,10 @@ class SQLLiteDatabaseProvider {
         }
         addRule(7, 25);
         addRule(8, 25);
+        // (10): usan el TABU de flexible_job_shop.dart (vía JobShopAdapter y
+        // FlexibleJobShopAdapter), que ya respeta rutas en grafo.
+        addRule(9, 25);
+        addRule(10, 25);
 
         // ─── Orders & Jobs (base) ──────────────────────────────────────────────
         batch.insert('orders', {'order_id': 1, 'reg_date': '2024-09-08'});
@@ -1706,6 +1711,34 @@ class SQLLiteDatabaseProvider {
             [25, 'TABU'],
           );
           for (final environmentId in const [4, 6, 7, 8]) {
+            await db.execute(
+              'INSERT INTO types_x_rules (environment_id, dispatch_rule_id) '
+              'SELECT ?, ? WHERE NOT EXISTS ('
+              'SELECT 1 FROM types_x_rules '
+              'WHERE environment_id = ? AND dispatch_rule_id = ?)',
+              [environmentId, 25, environmentId, 25],
+            );
+          }
+        }
+        if (oldVersion < 17) {
+          // TABU (25) en Flow Shop (3) y Job Shop (5), igual que el seed de
+          // onCreate. Single Machine (1) ya lo tiene desde antes. Con guarda
+          // porque types_x_rules no tiene UNIQUE.
+          for (final environmentId in const [3, 5]) {
+            await db.execute(
+              'INSERT INTO types_x_rules (environment_id, dispatch_rule_id) '
+              'SELECT ?, ? WHERE NOT EXISTS ('
+              'SELECT 1 FROM types_x_rules '
+              'WHERE environment_id = ? AND dispatch_rule_id = ?)',
+              [environmentId, 25, environmentId, 25],
+            );
+          }
+        }
+        if (oldVersion < 18) {
+          // TABU (25) en Recurrente (9) y Flexible
+          // Recurrente (10), igual que el seed de onCreate. Con guarda
+          // porque types_x_rules no tiene UNIQUE.
+          for (final environmentId in const [9, 10]) {
             await db.execute(
               'INSERT INTO types_x_rules (environment_id, dispatch_rule_id) '
               'SELECT ?, ? WHERE NOT EXISTS ('

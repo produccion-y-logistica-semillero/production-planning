@@ -3,12 +3,73 @@ import 'package:flutter/services.dart';
 import 'package:production_planning/entities/tabu_objective.dart';
 import 'package:production_planning/entities/tabu_params.dart';
 
+/// true si el TABU de [environmentName] busca sobre una permutación de
+/// trabajos con dos ramas, insert y swap (Single Machine, Flow Shop y
+/// Flexible Flow Shop). Ahí intraAttempts es el número de pares de la rama
+/// swap e interJobSamples el número de trabajos de la rama insert;
+/// maxDestinations no se usa (no hay máquina destino que elegir; en
+/// Flexible Flow Shop la elige el decodificador).
+bool tabuUsesInsertSwap(String? environmentName) => const {
+      'SINGLE MACHINE',
+      'FLEXIBLE FLOW SHOP',
+      'FLOW SHOP',
+    }.contains((environmentName ?? '').toUpperCase());
+
+/// true si el TABU de [environmentName] solo tiene la rama intra-máquina:
+/// Open Shop, Job Shop y Recurrente normales tienen una máquina por
+/// estación, así que la rama inter no existe y sus dos campos no se
+/// muestran.
+bool tabuIntraOnly(String? environmentName) => const {
+      'OPEN SHOP',
+      'JOB SHOP',
+      'RECURRENTE', 
+    }.contains((environmentName ?? '').toUpperCase());
+
+/// Ambientes cuyo TABU implementa el arranque aleatorio.
+bool tabuUsesRandomStart(String? environmentName) => const {
+      'SINGLE MACHINE',
+      'PARALLEL MACHINES',
+      'FLOW SHOP',
+      'FLEXIBLE FLOW SHOP',
+      'JOB SHOP',
+      'FLEXIBLE JOB SHOP',
+      'OPEN SHOP',
+      'FLEXIBLE OPEN SHOP',
+      'RECURRENTE',
+      'FLEXIBLE RECURRENTE',
+    }.contains((environmentName ?? '').toUpperCase());
+
+/// Funciones objetivo que el TABU de [environmentName] sabe evaluar: todas
+/// en los ambientes con TABU; el resto ve [TabuObjective.classic].
+List<TabuObjective> tabuObjectivesFor(String? environmentName) => const {
+      'SINGLE MACHINE',
+      'PARALLEL MACHINES',
+      'FLOW SHOP',
+      'FLEXIBLE FLOW SHOP',
+      'JOB SHOP',
+      'FLEXIBLE JOB SHOP',
+      'OPEN SHOP',
+      'FLEXIBLE OPEN SHOP',
+      'RECURRENTE',
+      'FLEXIBLE RECURRENTE',
+    }.contains((environmentName ?? '').toUpperCase())
+        ? TabuObjective.values
+        : TabuObjective.classic;
+
 /// Dialogo de configuracion de la busqueda tabu.
 /// Devuelve un [TabuParams] al aceptar, o null si el usuario cancela.
 class TabuParamsDialog extends StatefulWidget {
   final TabuParams initial;
 
-  const TabuParamsDialog({super.key, this.initial = const TabuParams()});
+  /// Ambiente de la orden: decide qué nombre y qué ayuda lleva cada campo,
+  /// y cuáles se muestran (ver [tabuUsesInsertSwap]).
+  final String? environmentName;
+
+  const TabuParamsDialog({
+    super.key,
+    this.initial = const TabuParams(),
+    this.environmentName,
+  });
 
   @override
   State<TabuParamsDialog> createState() => _TabuParamsDialogState();
@@ -25,6 +86,16 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
   late bool _randomStart;
   late TabuObjective _objective;
 
+  /// Single Machine, Flow Shop y Flexible Flow Shop: ramas insert y swap en
+  /// vez de intra e inter.
+  bool get _insertSwap => tabuUsesInsertSwap(widget.environmentName);
+
+  /// Open Shop y Job Shop normales: solo la rama intra-máquina.
+  bool get _intraOnly => tabuIntraOnly(widget.environmentName);
+
+  /// Solo se muestra el arranque aleatorio donde el algoritmo lo usa.
+  bool get _showRandomStart => tabuUsesRandomStart(widget.environmentName);
+
   @override
   void initState() {
     super.initState();
@@ -39,8 +110,15 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
     _timeBudgetMs =
         TextEditingController(text: '${widget.initial.timeBudgetMs}');
     _randomStart = widget.initial.randomStart;
-    _objective = widget.initial.objective;
+      _objective = _objectives.contains(widget.initial.objective)
+        ? widget.initial.objective
+        : TabuObjective.totalFlow;
   }
+
+  List<TabuObjective> get _objectives =>
+      tabuObjectivesFor(widget.environmentName);
+
+  
 
   @override
   void dispose() {
@@ -105,7 +183,7 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
             isExpanded: true,
             isDense: true,
             items: [
-              for (final objective in TabuObjective.values)
+              for (final objective in _objectives)
                 DropdownMenuItem<TabuObjective>(
                   value: objective,
                   child: Text('${objective.label}  ·  ${objective.formula}'),
@@ -167,29 +245,57 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
                   min: 1,
                   max: 20000,
                 ),
-                _field(
-                  controller: _intraAttempts,
-                  label: 'Intentos rama intra-maquina',
-                  helper: 'Reubicaciones que prueba dentro de una misma '
-                      'maquina antes de abandonar la rama.',
-                  min: 1,
-                  max: 5000,
-                ),
-                _field(
-                  controller: _interJobSamples,
-                  label: 'Jobs considerados (inter-maquina)',
-                  helper: 'Cuantos jobs, de mayor a menor retraso, intenta '
-                      'mover a otra maquina.',
-                  min: 1,
-                  max: 1000,
-                ),
-                _field(
-                  controller: _maxDestinations,
-                  label: 'Maquinas destino por job',
-                  helper: 'Maquinas alternativas que prueba cada job movido.',
-                  min: 1,
-                  max: 50,
-                ),
+                if (_insertSwap) ...[
+                  // La solución es una permutación de trabajos (en Flexible
+                  // Flow Shop, el orden de entrada a la estación 1); no hay
+                  // máquinas destino que elegir.
+                  _field(
+                    controller: _interJobSamples,
+                    label: 'Trabajos a reinsertar (rama insert)',
+                    helper: 'Cuantos trabajos de la secuencia prueba mover a '
+                        'todas las demas posiciones en cada iteracion. Se '
+                        'eligen al azar, con mas probabilidad los que mas '
+                        'pesan en la funcion objetivo.',
+                    min: 1,
+                    max: 1000,
+                  ),
+                  _field(
+                    controller: _intraAttempts,
+                    label: 'Pares a intercambiar (rama swap)',
+                    helper: 'Cuantos pares de trabajos cercanos en la '
+                        'secuencia prueba intercambiar en cada iteracion.',
+                    min: 1,
+                    max: 5000,
+                  ),
+                ] else ...[
+                  _field(
+                    controller: _intraAttempts,
+                    label: 'Intentos rama intra-maquina',
+                    helper: 'Reubicaciones que prueba dentro de una misma '
+                        'maquina antes de abandonar la rama.',
+                    min: 1,
+                    max: 5000,
+                  ),
+                  // Open Shop y Job Shop normales no tienen rama inter.
+                  if (!_intraOnly) ...[
+                    _field(
+                      controller: _interJobSamples,
+                      label: 'Jobs considerados (inter-maquina)',
+                      helper: 'Cuantos jobs, de mayor a menor retraso, intenta '
+                          'mover a otra maquina.',
+                      min: 1,
+                      max: 1000,
+                    ),
+                    _field(
+                      controller: _maxDestinations,
+                      label: 'Maquinas destino por job',
+                      helper:
+                          'Maquinas alternativas que prueba cada job movido.',
+                      min: 1,
+                      max: 50,
+                    ),
+                  ],
+                ],
                 _field(
                   controller: _timeBudgetMs,
                   label: 'Presupuesto de tiempo (ms)',
@@ -198,22 +304,26 @@ class _TabuParamsDialogState extends State<TabuParamsDialog> {
                   min: 100,
                   max: 600000,
                 ),
-                const Divider(height: 8),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Arranque aleatorio'),
-                  subtitle: Text(
-                    _randomStart
-                        ? 'Parte de una asignacion al azar. Solo para '
-                            'diagnostico: mide cuanto aporta el tabu por si '
-                            'solo. El resultado puede ser peor.'
-                        : 'Parte de la mejor de las 9 reglas de despacho. '
-                            'Modo recomendado.',
+                // Solo se muestra donde el TABU implementa el arranque
+                // aleatorio (ver tabuUsesRandomStart); en los demás
+                // ambientes no tendría efecto.
+                if (_showRandomStart) const Divider(height: 8),
+                if (_showRandomStart)
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text('Arranque aleatorio'),
+                    subtitle: Text(
+                      _randomStart
+                          ? 'Parte de una solucion al azar. Solo para '
+                              'diagnostico: mide cuanto aporta el tabu por si '
+                              'solo. El resultado puede ser peor.'
+                          : 'Parte de la mejor semilla (reglas elegidas '
+                              'para la funcion objetivo). Modo recomendado.',
+                    ),
+                    isThreeLine: _randomStart,
+                    value: _randomStart,
+                    onChanged: (v) => setState(() => _randomStart = v),
                   ),
-                  isThreeLine: _randomStart,
-                  value: _randomStart,
-                  onChanged: (v) => setState(() => _randomStart = v),
-                ),
               ],
             ),
           ),

@@ -24,6 +24,69 @@ import 'package:production_planning/services/algorithms/flexible_flow_shop.dart'
 import 'package:production_planning/services/environment_detection.dart';
 import '../../shared/utils/task_time_utils.dart';
 import 'package:production_planning/services/adapters/station_names.dart';
+// Para correr el algoritmo en otro isolate (compute).
+import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/material.dart' show TimeOfDay;
+
+/// Lo que necesita el isolate para correr FlexibleFlowShop. Solo datos (entidades,
+/// mapas y parámetros): compute los copia al otro isolate. Nada de
+/// repositorios ni del adapter, que no se pueden enviar.
+class _FlexibleFlowShopRun {
+  final DateTime startDate;
+  final Tuple2<TimeOfDay, TimeOfDay> workingSchedule;
+  final List<FlexibleFlowInput> inputJobs;
+  final Map<int, DateTime> machinesAvailability;
+  final String rule;
+  final Map<int, Map<String, Map<String, int>>>? stateSetupMatrix;
+  final Map<int, Map<int, String>>? jobStates;
+  final Map<int, String> initialMachineState;
+  final Map<int, List<MachineInactivityEntity>> machineInactivities;
+  final Map<int, int> machineContinueCapacity;
+  final Map<int, Duration?> machineRestTime;
+  final GeneticParams geneticParams;
+  final List<int>? userSequence;
+  final TabuParams tabuParams;
+
+  const _FlexibleFlowShopRun({
+    required this.startDate,
+    required this.workingSchedule,
+    required this.inputJobs,
+    required this.machinesAvailability,
+    required this.rule,
+    required this.stateSetupMatrix,
+    required this.jobStates,
+    required this.initialMachineState,
+    required this.machineInactivities,
+    required this.machineContinueCapacity,
+    required this.machineRestTime,
+    required this.geneticParams,
+    required this.userSequence,
+    required this.tabuParams,
+  });
+}
+
+/// Corre en el isolate: FlexibleFlowShop planifica en su constructor. Devuelve solo
+/// lo que el adapter lee después.
+({List<FlexibleFlowOutput> output, TabuRunStats? tabuStats})
+    _runFlexibleFlowShop(_FlexibleFlowShopRun run) {
+  final FlexibleFlowShop flexible = FlexibleFlowShop(
+    run.startDate,
+    run.workingSchedule,
+    run.inputJobs,
+    run.machinesAvailability,
+    run.rule,
+    stateSetupMatrix: run.stateSetupMatrix,
+    jobStates: run.jobStates,
+    initialMachineState: run.initialMachineState,
+    machineInactivities: run.machineInactivities,
+    machineContinueCapacity: run.machineContinueCapacity,
+    machineRestTime: run.machineRestTime,
+    geneticParams: run.geneticParams,
+    userSequence: run.userSequence,
+    tabuParams: run.tabuParams,
+  );
+  return (output: flexible.output, tabuStats: flexible.tabuStats);
+}
 
 class FlexibleFlowShopAdapter {
   final OrderRepository orderRepository;
@@ -136,24 +199,32 @@ class FlexibleFlowShopAdapter {
     List<FlexibleFlowOutput> output;
     TabuRunStats? tabuStats;
     try {
-      final FlexibleFlowShop flexible = FlexibleFlowShop(
-        order.regDate,
-        Tuple2(START_SCHEDULE, END_SCHEDULE),
-        inputJobs,
-        machinesAvailability,
-        rule.toUpperCase(),
-        stateSetupMatrix: stateSetupMatrix,
-        jobStates: jobStates,
-        initialMachineState: initialMachineState,
-        machineInactivities: machineInactivitiesMap,
-        machineContinueCapacity: machineContinueCapacityMap,
-        machineRestTime: machineRestTimeMap,
-        geneticParams: params.genetic ?? const GeneticParams(),
-        userSequence: params.userSequence,
-        tabuParams: params.tabu ?? const TabuParams(),
+      // En otro isolate (compute), como Flow Shop y Open Shop: la app no se
+      // congela mientras planifica (el TABU puede usar todo su presupuesto de
+      // tiempo). El turno se arma AQUÍ: START_SCHEDULE y END_SCHEDULE son
+      // globales que main.dart ajusta al arrancar, y en el isolate nuevo
+      // volverían a su valor inicial (8:00–17:00).
+      final run = await compute(
+        _runFlexibleFlowShop,
+        _FlexibleFlowShopRun(
+          startDate: order.regDate,
+          workingSchedule: Tuple2(START_SCHEDULE, END_SCHEDULE),
+          inputJobs: inputJobs,
+          machinesAvailability: machinesAvailability,
+          rule: rule.toUpperCase(),
+          stateSetupMatrix: stateSetupMatrix,
+          jobStates: jobStates,
+          initialMachineState: initialMachineState,
+          machineInactivities: machineInactivitiesMap,
+          machineContinueCapacity: machineContinueCapacityMap,
+          machineRestTime: machineRestTimeMap,
+          geneticParams: params.genetic ?? const GeneticParams(),
+          userSequence: params.userSequence,
+          tabuParams: params.tabu ?? const TabuParams(),
+        ),
       );
-      output = flexible.output;
-      tabuStats = flexible.tabuStats;
+      output = run.output;
+      tabuStats = run.tabuStats;
     } catch (error, stack) {
       print('FlexibleFlowShopAdapter error: $error');
       print(stack.toString());

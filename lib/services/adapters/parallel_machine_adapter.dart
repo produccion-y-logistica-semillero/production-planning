@@ -16,6 +16,67 @@ import '../../entities/machine_entity.dart';
 import '../../shared/utils/task_time_utils.dart';
 import 'package:production_planning/entities/tabu_params.dart';
 import 'package:production_planning/services/adapters/station_names.dart';
+// Para correr el algoritmo en otro isolate (compute).
+import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/material.dart' show TimeOfDay;
+import 'package:production_planning/entities/tabu_run_stats.dart';
+
+/// Lo que necesita el isolate para correr ParallelMachine. Solo datos (entidades,
+/// mapas y parámetros): compute los copia al otro isolate. Nada de
+/// repositorios ni del adapter, que no se pueden enviar.
+class _ParallelMachineRun {
+  final DateTime startDate;
+  final Tuple2<TimeOfDay, TimeOfDay> workingSchedule;
+  final List<ParallelInput> inputJobs;
+  final Map<int, List<Tuple2<DateTime, DateTime>>> machineSlots;
+  final String rule;
+  final Map<int, Map<String, Map<String, int>>>? stateSetupMatrix;
+  final Map<int, String> initialMachineState;
+  final Map<int, List<MachineInactivityEntity>> machineInactivities;
+  final Map<int, int> machineContinueCapacity;
+  final Map<int, Duration?> machineRestTime;
+  final TabuParams tabuParams;
+  final GeneticParams geneticParams;
+  final List<int>? userSequence;
+
+  const _ParallelMachineRun({
+    required this.startDate,
+    required this.workingSchedule,
+    required this.inputJobs,
+    required this.machineSlots,
+    required this.rule,
+    required this.stateSetupMatrix,
+    required this.initialMachineState,
+    required this.machineInactivities,
+    required this.machineContinueCapacity,
+    required this.machineRestTime,
+    required this.tabuParams,
+    required this.geneticParams,
+    required this.userSequence,
+  });
+}
+
+/// Corre en el isolate: ParallelMachine planifica en su constructor. Devuelve solo
+/// lo que el adapter lee después.
+({List<ParallelOutput> output, TabuRunStats? tabuStats}) _runParallelMachine(
+    _ParallelMachineRun run) {
+  final parallel = ParallelMachine(
+    run.startDate,
+    run.workingSchedule,
+    run.inputJobs,
+    run.machineSlots,
+    run.rule,
+    stateSetupMatrix: run.stateSetupMatrix,
+    initialMachineState: run.initialMachineState,
+    machineInactivities: run.machineInactivities,
+    machineContinueCapacity: run.machineContinueCapacity,
+    machineRestTime: run.machineRestTime,
+    tabuParams: run.tabuParams,
+    geneticParams: run.geneticParams,
+    userSequence: run.userSequence,
+  );
+  return (output: parallel.output, tabuStats: parallel.tabuStats);
+}
 
 class ParallelMachineAdapter {
   final OrderRepository orderRepository;
@@ -119,21 +180,30 @@ class ParallelMachineAdapter {
       machineRestTimeMap[machine.id!] = restPolicy.rest;
     }
 
-    final parallel = ParallelMachine(
-      order.regDate,
-      Tuple2(START_SCHEDULE, END_SCHEDULE),
-      inputJobs,
-      machineSlots,
-      rule.toUpperCase(),
-      stateSetupMatrix: stateSetupMatrix, // <── passed through
-      initialMachineState: initialMachineState,
-      machineInactivities: machineInactivitiesMap,
-      machineContinueCapacity: machineContinueCapacityMap,
-      machineRestTime: machineRestTimeMap,
-      tabuParams: params.tabu ?? const TabuParams(),
-      geneticParams: params.genetic ?? const GeneticParams(),
-      userSequence: params.userSequence,
-    );final output = parallel.output;
+    // En otro isolate (compute), como Flow Shop y Open Shop: la app no se
+    // congela mientras planifica (el TABU puede usar todo su presupuesto de
+    // tiempo). El turno se arma AQUÍ: START_SCHEDULE y END_SCHEDULE son
+    // globales que main.dart ajusta al arrancar, y en el isolate nuevo
+    // volverían a su valor inicial (8:00–17:00).
+    final run = await compute(
+      _runParallelMachine,
+      _ParallelMachineRun(
+        startDate: order.regDate,
+        workingSchedule: Tuple2(START_SCHEDULE, END_SCHEDULE),
+        inputJobs: inputJobs,
+        machineSlots: machineSlots,
+        rule: rule.toUpperCase(),
+        stateSetupMatrix: stateSetupMatrix, // <── passed through
+        initialMachineState: initialMachineState,
+        machineInactivities: machineInactivitiesMap,
+        machineContinueCapacity: machineContinueCapacityMap,
+        machineRestTime: machineRestTimeMap,
+        tabuParams: params.tabu ?? const TabuParams(),
+        geneticParams: params.genetic ?? const GeneticParams(),
+        userSequence: params.userSequence,
+      ),
+    );
+    final output = run.output;
 
 
 
@@ -188,7 +258,7 @@ class ParallelMachineAdapter {
         return Tuple5(out.jobId, job.availableDate, out.endDate, out.dueDate,
             job.priority);
       }).toList(),
-      tabuStats: parallel.tabuStats,
+      tabuStats: run.tabuStats,
 
     );
 

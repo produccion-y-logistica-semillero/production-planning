@@ -26,7 +26,7 @@ class TabuParams {
     this.intraAttempts = 40,
     this.interJobSamples = 10,
     this.maxDestinations = 3,
-    this.timeBudgetMs = 4000,
+    this.timeBudgetMs = 15000,
     this.seed = 20260806,
     this.randomStart = false,
     this.objective = TabuObjective.totalFlow

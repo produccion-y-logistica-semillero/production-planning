@@ -226,6 +226,7 @@ class _AlgorithmPickerPageState extends State<AlgorithmPickerPage> {
       barrierDismissible: false,
       builder: (_) => TabuParamsDialog(
         initial: _tabuParams ?? const TabuParams(),
+        environmentName: _environmentName,  
       ),
     );
     if (params == null) return; // canceló
@@ -691,10 +692,17 @@ class _AlgorithmPickerPageState extends State<AlgorithmPickerPage> {
                                                 .toUpperCase() ==
                                             'TABU' &&
                                         const {
+                                          'SINGLE MACHINE',
                                           'PARALLEL MACHINES',
                                           'FLEXIBLE FLOW SHOP',
+                                          'FLOW SHOP',
+                                          'JOB SHOP',
                                           'FLEXIBLE JOB SHOP',
-                                          'FLEXIBLE OPEN SHOP'
+                                          'OPEN SHOP',
+                                          'FLEXIBLE OPEN SHOP',
+
+                                          'RECURRENTE',
+                                          'FLEXIBLE RECURRENTE',
                                         }.contains(env.name.toUpperCase()))
                                       IconButton(
                                         icon: Icon(

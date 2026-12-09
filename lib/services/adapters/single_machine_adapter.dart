@@ -6,12 +6,75 @@ import 'package:production_planning/entities/metrics.dart';
 import 'package:production_planning/entities/order_entity.dart';
 import 'package:production_planning/entities/planning_machine_entity.dart';
 import 'package:production_planning/entities/planning_task_entity.dart';
+import 'package:production_planning/entities/tabu_params.dart';
 import 'package:production_planning/services/algorithms/single_machine.dart';
 import 'package:production_planning/repositories/interfaces/machine_repository.dart';
 import 'package:production_planning/repositories/interfaces/order_repository.dart';
 import 'package:production_planning/services/adapters/metrics.dart';
 import '../../entities/machine_entity.dart';
 import '../../shared/utils/task_time_utils.dart';
+// Para correr el algoritmo en otro isolate (compute).
+import 'package:flutter/foundation.dart' show compute;
+import 'package:flutter/material.dart' show TimeOfDay;
+import 'package:production_planning/entities/machine_inactivity_entity.dart';
+import 'package:production_planning/entities/tabu_run_stats.dart';
+
+/// Lo que necesita el isolate para correr SingleMachine. Solo datos (entidades,
+/// mapas y parámetros): compute los copia al otro isolate. Nada de
+/// repositorios ni del adapter, que no se pueden enviar.
+class _SingleMachineRun {
+  final int machineId;
+  final DateTime startDate;
+  final Tuple2<TimeOfDay, TimeOfDay> workingSchedule;
+  final List<SingleMachineInput> inputJobs;
+  final String rule;
+  final Map<int, Map<String, Map<String, int>>>? stateSetupMatrix;
+  final Map<int, String> initialMachineState;
+  final List<MachineInactivityEntity> machineInactivities;
+  final int continueCapacity;
+  final Duration? restTime;
+  final GeneticParams geneticParams;
+  final List<int>? userSequence;
+  final TabuParams tabuParams;
+
+  const _SingleMachineRun({
+    required this.machineId,
+    required this.startDate,
+    required this.workingSchedule,
+    required this.inputJobs,
+    required this.rule,
+    required this.stateSetupMatrix,
+    required this.initialMachineState,
+    required this.machineInactivities,
+    required this.continueCapacity,
+    required this.restTime,
+    required this.geneticParams,
+    required this.userSequence,
+    required this.tabuParams,
+  });
+}
+
+/// Corre en el isolate: SingleMachine planifica en su constructor. Devuelve solo
+/// lo que el adapter lee después.
+({List<SingleMachineOutput> output, TabuRunStats? tabuStats})
+    _runSingleMachine(_SingleMachineRun run) {
+  final singleMachine = SingleMachine(
+    run.machineId,
+    run.startDate,
+    run.workingSchedule,
+    run.inputJobs,
+    run.rule,
+    stateSetupMatrix: run.stateSetupMatrix,
+    initialMachineState: run.initialMachineState,
+    machineInactivities: run.machineInactivities,
+    continueCapacity: run.continueCapacity,
+    restTime: run.restTime,
+    geneticParams: run.geneticParams,
+    userSequence: run.userSequence,
+    tabuParams: run.tabuParams,
+  );
+  return (output: singleMachine.output, tabuStats: singleMachine.tabuStats);
+}
 
 class SingleMachineAdapter {
   final OrderRepository orderRepository;
@@ -103,20 +166,30 @@ class SingleMachineAdapter {
     // continueCapacity is interpreted as minutes of continuous processing
     // before a mandatory rest (see PreemptionEngine), not a job count.
     final restPolicy = machineRestPolicy(machineEntity);
-    final output = SingleMachine(
-      machineEntity.id!,
-      order.regDate,
-      Tuple2(START_SCHEDULE, END_SCHEDULE),
-      inputJobs,
-      rule.toUpperCase(),
-      stateSetupMatrix: stateSetupMatrix,
-      initialMachineState: initialMachineState,
-      machineInactivities: machineEntity.scheduledInactivities,
-      continueCapacity: restPolicy.capacityMinutes,
-      restTime: restPolicy.rest,
-      geneticParams: params.genetic ?? const GeneticParams(),
-      userSequence: params.userSequence,
-    ).output;
+    // En otro isolate (compute), como Flow Shop y Open Shop: la app no se
+    // congela mientras planifica (el TABU puede usar todo su presupuesto de
+    // tiempo). El turno se arma AQUÍ: START_SCHEDULE y END_SCHEDULE son
+    // globales que main.dart ajusta al arrancar, y en el isolate nuevo
+    // volverían a su valor inicial (8:00–17:00).
+    final run = await compute(
+      _runSingleMachine,
+      _SingleMachineRun(
+        machineId: machineEntity.id!,
+        startDate: order.regDate,
+        workingSchedule: Tuple2(START_SCHEDULE, END_SCHEDULE),
+        inputJobs: inputJobs,
+        rule: rule.toUpperCase(),
+        stateSetupMatrix: stateSetupMatrix,
+        initialMachineState: initialMachineState,
+        machineInactivities: machineEntity.scheduledInactivities,
+        continueCapacity: restPolicy.capacityMinutes,
+        restTime: restPolicy.rest,
+        geneticParams: params.genetic ?? const GeneticParams(),
+        userSequence: params.userSequence,
+        tabuParams: params.tabu ?? const TabuParams(),
+      ),
+    );
+    final output = run.output;
 
     // ── 7. Transform output into PlanningMachineEntity ────────────────────
     final tasks = output.map((out) {
@@ -160,6 +233,7 @@ class SingleMachineAdapter {
         return Tuple5(
             out.jobId, job.availableDate, out.endDate, out.dueDate, job.priority);
       }).toList(),
+      tabuStats: run.tabuStats,
     );
 
     return Tuple2(machinesResult, metrics);

@@ -6,6 +6,7 @@ import 'package:production_planning/entities/planning_task_entity.dart';
 import 'package:production_planning/presentation/2_orders/bloc/gantt_bloc/gantt_bloc.dart';
 import 'package:production_planning/presentation/2_orders/bloc/gantt_bloc/gantt_state.dart';
 import 'package:production_planning/presentation/2_orders/widgets/metrics/schedule_breakdown_views.dart';
+import 'package:production_planning/presentation/2_orders/widgets/metrics/metrics_export.dart';
 
 class GanttDataTablePage extends StatelessWidget {
   final int orderId;
@@ -25,6 +26,19 @@ class GanttDataTablePage extends StatelessWidget {
         ),
         backgroundColor: colorScheme.surface,
         elevation: 0,
+        actions: [
+          // Descargar el detalle en Excel (una hoja por pestaña): solo con un
+          // horario cargado.
+          BlocBuilder<GanttBloc, GanttState>(
+            builder: (context, state) => IconButton(
+              tooltip: 'Descargar detalle (Excel)',
+              icon: const Icon(Icons.download_outlined),
+              onPressed: state is GanttPlanningSuccess
+                  ? () => _exportXlsx(context, state)
+                  : null,
+            ),
+          ),
+        ],
       ),
       body: Padding(
         padding: const EdgeInsets.all(16.0),
@@ -57,20 +71,7 @@ class GanttDataTablePage extends StatelessWidget {
               );
             }
 
-            final rules = state.enviroment?.rules;
-            final selectedRuleName = () {
-              if (rules == null || rules.isEmpty) {
-                return 'Algoritmo ${state.selectedRule ?? '-'}';
-              }
-
-              final matchingRule = rules.firstWhere(
-                (rule) => rule.value1 == state.selectedRule,
-                orElse: () => rules.first,
-              );
-
-              return matchingRule.value2.toString() ??
-                  'Algoritmo ${matchingRule.value1}';
-            }();
+            final selectedRuleName = _selectedRuleName(state);
 
             final taskRows = _buildTaskRows(state.planningMachines);
             if (taskRows.isEmpty) {
@@ -122,6 +123,50 @@ class GanttDataTablePage extends StatelessWidget {
         ),
       ),
     );
+  }
+
+  /// Nombre del algoritmo que se está mostrando (el mismo que va en la
+  /// tarjeta de arriba y en el Excel).
+  String _selectedRuleName(GanttState state) {
+    final rules = state.enviroment?.rules;
+    if (rules == null || rules.isEmpty) {
+      return 'Algoritmo ${state.selectedRule ?? '-'}';
+    }
+
+    final matchingRule = rules.firstWhere(
+      (rule) => rule.value1 == state.selectedRule,
+      orElse: () => rules.first,
+    );
+
+    return matchingRule.value2.toString();
+  }
+
+  /// Guarda el detalle en un Excel en Descargas, con una hoja por pestaña
+  /// (Operaciones, Máquinas y estaciones, Cumplimiento de jobs), y avisa
+  /// dónde quedó.
+  Future<void> _exportXlsx(
+      BuildContext context, GanttPlanningSuccess state) async {
+    final messenger = ScaffoldMessenger.of(context);
+    try {
+      final file = await saveScheduleXlsx(
+        orderId: orderId,
+        ruleName: _selectedRuleName(state),
+        machineCount: state.planningMachines.length,
+        rows: [
+          for (final row in _buildTaskRows(state.planningMachines))
+            (machineName: row.machineName, task: row.task),
+        ],
+        metrics: state.metrics,
+      );
+      messenger.showSnackBar(SnackBar(
+        content: Text('Detalle guardado en ${file.path}'),
+        duration: const Duration(seconds: 6),
+      ));
+    } catch (e) {
+      messenger.showSnackBar(SnackBar(
+        content: Text('No se pudo guardar el archivo: $e'),
+      ));
+    }
   }
 
   List<_TaskTableRowData> _buildTaskRows(List<PlanningMachineEntity> machines) {

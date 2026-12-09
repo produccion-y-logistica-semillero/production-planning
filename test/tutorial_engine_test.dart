@@ -189,7 +189,14 @@ void main() {
 
   test('every tour step is well formed', () {
     for (final tour in kTours) {
-      expect(tour.steps.length, greaterThan(40), reason: tour.id);
+      if (tour.moduleId.isEmpty) {
+        // The two long examples, retired once the path is complete.
+        expect(tour.steps.length, greaterThan(40), reason: tour.id);
+      } else {
+        // A short tutorial: few steps and it closes with its exercise.
+        expect(tour.steps.length, inInclusiveRange(4, 45), reason: tour.id);
+        expect(tour.exercise, isNotNull, reason: tour.id);
+      }
       for (final s in tour.steps) {
         final where = '${tour.id}: ${s.title}';
         switch (s.advance) {

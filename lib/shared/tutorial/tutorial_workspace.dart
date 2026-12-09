@@ -32,6 +32,12 @@ Future<void> startGuidedTour(TutorialTour tour) async {
   // The tour asks for durations in minutes ("escribe 30"). Only the
   // tutorial workspace changes: the user's keeps its own format.
   await saveTimeFormat(TimeInputFormat.minutes);
+  // What the earlier tutorials would have built, so this one can skip it.
+  final setup = tour.setup;
+  if (setup != null) {
+    await setup();
+    appSession.value++; // rebuild the pages so they read it
+  }
   tutorial.onEnd = (_) => leaveTutorialWorkspace();
   tutorial.start(tour);
 }

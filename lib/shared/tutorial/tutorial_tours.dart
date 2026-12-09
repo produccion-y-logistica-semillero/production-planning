@@ -19,6 +19,7 @@
 //     job, program management (duplicate, edit, delete) and the glossary.
 import 'package:flutter/material.dart' show Icons;
 import 'package:production_planning/shared/tutorial/tutorial_controller.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 
 const _text = TutorialAdvance.text;
 const _seen = TutorialAdvance.visible;
@@ -1288,4 +1289,8 @@ final TutorialTour flexibleJobShopTour = TutorialTour(
   ],
 );
 
-final List<TutorialTour> kTours = [flowShopTour, flexibleJobShopTour];
+final List<TutorialTour> kTours = [
+  ...kPathTours,
+  flowShopTour,
+  flexibleJobShopTour,
+];

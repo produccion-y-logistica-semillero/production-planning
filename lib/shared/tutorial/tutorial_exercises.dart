@@ -157,9 +157,12 @@ Future<List<String>> checkParallelPintura() async {
 
 // ── Modules 3 to 5 ──────────────────────────────────────────────────────────
 
-/// 3: a program whose jobs follow two different routes.
+/// 3: a second program (the example's is the first) whose jobs follow two
+/// different routes.
 Future<List<String>> checkTwoRoutesProgram() async {
-  if (await _programCount() < 1) return const ['Crea un programa.'];
+  if (await _programCount() < 2) {
+    return const ['Crea un programa nuevo, distinto del del ejemplo.'];
+  }
   final routes = (await _newestProgramRoutes()).toSet();
   return routes.length >= 2
       ? const []

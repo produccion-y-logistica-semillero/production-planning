@@ -7,6 +7,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
 import 'package:production_planning/core/data/db/sqllite_database_provider.dart';
 import 'package:production_planning/shared/tutorial/tutorial_exercises.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 import 'package:production_planning/shared/tutorial/tutorial_seeds.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
@@ -83,6 +84,48 @@ void main() {
     expect(await _count('sequences'), 2);
     expect(await _count('tasks'), 5);
     expect(await _count('TaskDependency'), 2); // only the connected route
+  });
+
+  test('the starting data can leave a program with its times', () async {
+    await seedWorkspace(stations: _stations, routes: const [
+      SeedRoute('Pan', ['Mezcla', 'Horno', 'Empaque']),
+    ], programs: const [
+      SeedProgram('Pan', [
+        SeedJob('Lote 1', 2, [30, 45, 15]),
+        SeedJob('Lote 2', 1, [20, 50, 10]),
+      ]),
+    ]);
+    expect(await _count('orders'), 1);
+    expect(await _count('jobs'), 2);
+    expect(await _count('job_task_machine_times'), 6); // 2 jobs x 3 stations
+    final times = await SQLLiteDatabaseProvider.current!.rawQuery(
+        'SELECT processing_minutes FROM job_task_machine_times '
+        'ORDER BY id LIMIT 3');
+    expect(times.map((r) => r['processing_minutes']), [30, 45, 15]);
+  });
+
+  test('every tutorial of the path seeds its starting data without errors',
+      () async {
+    for (final tour in kPathTours.where((t) => t.setup != null)) {
+      await SQLLiteDatabaseProvider.closeDatabaseConnection();
+      await SQLLiteDatabaseProvider.open('Tutorial${tour.id}',
+          seedExamples: false);
+      await tour.setup!();
+      expect(await _count('MACHINE_TYPES'), greaterThan(0), reason: tour.id);
+    }
+  });
+
+  test('the modules list only tutorials that exist, each exactly once', () {
+    final ids = kPathTours.map((t) => t.id).toList();
+    expect(ids.toSet().length, ids.length);
+    final inModules = [for (final m in kModules) ...m.tourIds];
+    expect(inModules.toSet(), ids.toSet());
+    for (final tour in kPathTours) {
+      for (final needed in tour.requires) {
+        expect(ids.indexOf(needed), lessThan(ids.indexOf(tour.id)),
+            reason: '${tour.id} needs $needed first');
+      }
+    }
   });
 
   test('a seed route over an unknown station fails loudly', () async {

@@ -251,7 +251,11 @@ class JobSpec {
   final String name;
   final String priority;
   final List<(String station, String minutes)> times;
-  const JobSpec(this.name, this.priority, this.times);
+
+  /// Route of this job when it is not the program's main one: the job picks
+  /// it and enters its own times.
+  final String? route;
+  const JobSpec(this.name, this.priority, this.times, {this.route});
 }
 
 /// Steps to create a program with [jobs] on [route]. The first job is built
@@ -345,10 +349,25 @@ List<TutorialStep> programSteps(String chapter, String route, List<JobSpec> jobs
         advance: _text,
         expectText: jobs[k].name,
       ),
-      for (var s = 0; s < jobs[k].times.length; s++)
-        if (jobs[k].times[s].$2 != first.times[s].$2)
+      if (jobs[k].route != null) ...[
+        TutorialStep(
+          chapter: chapter,
+          title: 'Otra ruta: "${jobs[k].route}"',
+          text: 'Cada trabajo puede seguir su propia ruta. Abre "Seleccionar '
+              'ruta de proceso" de este trabajo y elige "${jobs[k].route}".',
+          target: 'job${k + 1}.route',
+          advance: _event,
+          event: 'routeSelected',
+          blockOutside: false,
+        ),
+        for (var s = 0; s < jobs[k].times.length; s++)
           ...stationTimeSteps(
               chapter, k + 1, s, jobs[k].times[s].$1, jobs[k].times[s].$2),
+      ] else
+        for (var s = 0; s < jobs[k].times.length; s++)
+          if (jobs[k].times[s].$2 != first.times[s].$2)
+            ...stationTimeSteps(
+                chapter, k + 1, s, jobs[k].times[s].$1, jobs[k].times[s].$2),
     ],
     TutorialStep(
       chapter: chapter,
@@ -371,7 +390,7 @@ List<TutorialStep> programSteps(String chapter, String route, List<JobSpec> jobs
 /// Steps to open the algorithm picker of the newest program, mark [rules]
 /// and calculate.
 List<TutorialStep> algorithmSteps(String chapter, List<(String, String)> rules,
-        {bool openPicker = true}) =>
+        {bool openPicker = true, bool calculate = true}) =>
     [
       if (openPicker)
         TutorialStep(
@@ -387,11 +406,49 @@ List<TutorialStep> algorithmSteps(String chapter, List<(String, String)> rules,
           text: '${r.$2} Marca la casilla.',
           target: 'picker.rule:${r.$1}',
         ),
+      if (calculate)
+        TutorialStep(
+          chapter: chapter,
+          title: 'Calcular',
+          text: 'Pulsa "Calcular".',
+          target: 'picker.calc',
+        ),
+    ];
+
+/// Steps to open the genetic algorithm's settings, pick the objective and
+/// save a new mutation rate.
+List<TutorialStep> geneticSteps(String chapter, String mutation) => [
       TutorialStep(
         chapter: chapter,
-        title: 'Calcular',
-        text: 'Pulsa "Calcular".',
-        target: 'picker.calc',
+        title: 'Configurar el genético',
+        text: 'Pulsa el ícono de ajustes de GENETICS.',
+        target: 'picker.tune:GENETICS',
+      ),
+      TutorialStep(
+        chapter: chapter,
+        title: 'Función objetivo',
+        text: 'Abre la lista y elige "Tardanza total · Σ Tj": el genético '
+            'buscará la secuencia con menos retraso. Luego pulsa "Entendido".',
+        target: 'ga.objective',
+        advance: _ok,
+        blockOutside: false,
+      ),
+      TutorialStep(
+        chapter: chapter,
+        title: 'Parámetros',
+        text: 'También puedes cambiar población, generaciones, cruce, '
+            'elitismo y semilla. Escribe la mutación $mutation.',
+        target: 'ga.mutation',
+        advance: _text,
+        expectText: mutation,
+      ),
+      TutorialStep(
+        chapter: chapter,
+        title: 'Guardar configuración',
+        text: 'Pulsa "Guardar Configuracion".',
+        target: 'ga.save',
+        advance: _event,
+        event: 'geneticConfigured',
       ),
     ];
 

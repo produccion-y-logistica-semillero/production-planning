@@ -217,6 +217,180 @@ final TutorialTour tourParallelMachines = TutorialTour(
   ],
 );
 
+// ═════════════════════════════════════════════════════════════════════════
+// Modules 3 to 5 · Intermediate topics (what the tool offers: jobs and
+// routes, models and rules, reading the results)
+// ═════════════════════════════════════════════════════════════════════════
+
+const _m3 = 'Módulo 3 · Trabajos y rutas';
+const _m4 = 'Módulo 4 · Modelos y reglas';
+const _m5 = 'Módulo 5 · Lectura de resultados';
+
+const _rulesBasic = [
+  ('EDD', 'Primero la entrega más próxima (min dj).'),
+  ('SPT', 'Primero el más corto (min pj).'),
+  ('WSPT', 'Más prioridad por minuto (max wj/pj).'),
+];
+
+const _panRoute = SeedRoute('Pan', ['Mezcla', 'Horno', 'Empaque']);
+
+/// A program of three jobs on the "Pan" route, ready to be scheduled.
+const _panProgram = SeedProgram('Pan', [
+  SeedJob('Lote 1', 2, [30, 45, 15]),
+  SeedJob('Lote 2', 1, [20, 50, 10]),
+  SeedJob('Lote 3', 3, [40, 30, 20]),
+]);
+
+final TutorialTour tourJobsAndRoutes = TutorialTour(
+  id: 'm3_trabajos_rutas',
+  moduleId: 'm3',
+  number: '3',
+  title: 'Trabajos y rutas',
+  category: _m3,
+  icon: Icons.alt_route,
+  requires: const ['m1_con_precedencias'],
+  environments: const ['Job Shop'],
+  blurb: 'Un programa con trabajos que siguen rutas distintas: la '
+      'plataforma deduce sola el tipo de sistema.',
+  setup: () => seedWorkspace(
+      stations: _oneStation,
+      routes: const [_panRoute, SeedRoute('Empaque directo', ['Empaque'])]),
+  steps: [
+    infoStep(
+        'Trabajos y rutas',
+        'Cada trabajo, su ruta',
+        'Un trabajo elige la ruta que sigue. Si todos siguen la misma, es un '
+            'flow shop; si cada uno sigue la suya, es un job shop. Ya tienes '
+            'las rutas "Pan" y "Empaque directo".'),
+    ...programSteps(
+        'Trabajos y rutas',
+        'Pan',
+        const [
+          JobSpec('Lote 1', '2',
+              [('Mezcla', '30'), ('Horno', '45'), ('Empaque', '15')]),
+          JobSpec('Pedido directo', '1', [('Empaque', '10')],
+              route: 'Empaque directo'),
+        ]),
+    infoStep(
+        'Trabajos y rutas',
+        'El sistema se deduce solo',
+        'Aquí está tu programa. Como sus trabajos siguen rutas distintas, la '
+            'plataforma detectó un JOB SHOP: tú no eliges el ambiente, lo '
+            'deduce de las rutas.',
+        target: 'order.card.latest'),
+    exerciseStep(
+        'Ejercicio',
+        'Ahora hazlo tú',
+        'Crea un programa nuevo con dos trabajos: uno en la ruta "Pan" y '
+            'otro en "Empaque directo".',
+        exTwoRoutesProgram),
+  ],
+);
+
+final TutorialTour tourModelsAndRules = TutorialTour(
+  id: 'm4_modelos_reglas',
+  moduleId: 'm4',
+  number: '4',
+  title: 'Modelos y reglas',
+  category: _m4,
+  icon: Icons.tune,
+  requires: const ['m3_trabajos_rutas'],
+  blurb: 'Elegir con qué reglas y algoritmos se ordena un programa, y '
+      'ajustar el genético.',
+  setup: () => seedWorkspace(
+      stations: _oneStation, routes: const [_panRoute], programs: const [_panProgram]),
+  steps: [
+    infoStep(
+        'Modelos y reglas',
+        'Cada regla ordena a su manera',
+        'Un programa se ordena con reglas de despacho (como EDD o SPT) o con '
+            'un algoritmo (como el genético). Puedes marcar varios y '
+            'comparar. Ya tienes un programa de tres lotes.'),
+    ...algorithmSteps('Modelos y reglas', _rulesBasic, calculate: false),
+    infoStep(
+        'Modelos y reglas',
+        'Guía de reglas',
+        'Este botón explica todas las reglas del ambiente; el ícono ? de '
+            'cada regla explica solo esa.',
+        target: 'picker.guide'),
+    TutorialStep(
+      chapter: _m4,
+      title: 'Marca GENETICS',
+      text: 'Algoritmo genético: evoluciona secuencias. Marca la casilla.',
+      target: 'picker.rule:GENETICS',
+    ),
+    ...geneticSteps('Modelos y reglas', '0.2'),
+    exerciseStep(
+        'Ejercicio',
+        'Ahora hazlo tú',
+        'Abre otra vez el ajuste del genético (ícono de ajustes de '
+            'GENETICS), cambia la mutación a 0.3 y pulsa "Guardar '
+            'Configuracion".',
+        exGeneticConfigured),
+  ],
+);
+
+final TutorialTour tourReadingResults = TutorialTour(
+  id: 'm5_lectura_resultados',
+  moduleId: 'm5',
+  number: '5',
+  title: 'Lectura de resultados',
+  category: _m5,
+  icon: Icons.bar_chart,
+  requires: const ['m4_modelos_reglas'],
+  blurb: 'Comparar algoritmos en la tabla de métricas, leer el Gantt y usar '
+      'el dashboard.',
+  setup: () => seedWorkspace(
+      stations: _oneStation, routes: const [_panRoute], programs: const [_panProgram]),
+  steps: [
+    infoStep(
+        'Lectura de resultados',
+        'Calcular y comparar',
+        'Con el programa de tres lotes ya creado, calcularás dos reglas y '
+            'compararás lo que cada una logra.'),
+    ...algorithmSteps('Lectura de resultados', const [
+      ('EDD', 'Primero la entrega más próxima (min dj).'),
+      ('SPT', 'Primero el más corto (min pj).'),
+    ]),
+    ...resultsSteps('Lectura de resultados', 'EDD'),
+    infoStep(
+        'Lectura de resultados',
+        'Controles del Gantt',
+        'Aquí cambias de algoritmo sin volver atrás y alternas la vista '
+            '"Por Máquina" o "Por Job".',
+        target: 'gantt.controls',
+        blockOutside: false),
+    const TutorialStep(
+      chapter: _m5,
+      title: 'Volver',
+      text: 'Pulsa la flecha ← de arriba a la izquierda para volver a las '
+          'métricas.',
+      advance: TutorialAdvance.visible,
+      waitFor: 'metrics.tabs',
+      blockOutside: false,
+    ),
+    const TutorialStep(
+      chapter: _m5,
+      title: 'Dashboard',
+      text: 'Pulsa la pestaña "Dashboard".',
+      target: 'metrics.tabs',
+    ),
+    infoStep(
+        'Lectura de resultados',
+        'Ranking y recomendado',
+        'Marca o desmarca los indicadores que te importan: las filas se '
+            'ordenan por puesto promedio y la primera es la "Recomendada".',
+        target: 'dashboard.scoreChips',
+        blockOutside: false),
+    exerciseStep(
+        'Ejercicio',
+        'Ahora hazlo tú',
+        'Vuelve a la tabla de métricas, abre el diagrama de Gantt de la '
+            'regla SPT y déjalo en pantalla.',
+        exGanttOpen),
+  ],
+);
+
 /// Every tutorial of the path, in the order they are taken.
 final List<TutorialTour> kPathTours = [
   tourSingleMachine,
@@ -225,6 +399,9 @@ final List<TutorialTour> kPathTours = [
   tourCreateStation,
   tourAssignMachines,
   tourParallelMachines,
+  tourJobsAndRoutes,
+  tourModelsAndRules,
+  tourReadingResults,
 ];
 
 /// The modules of the path (module 6 gathers what the earlier ones teach).
@@ -248,5 +425,26 @@ const List<TutorialModule> kModules = [
       'm2_asignar_maquinas',
       'm2_maquinas_paralelas',
     ],
+  ),
+  TutorialModule(
+    id: 'm3',
+    number: 3,
+    title: 'Trabajos y rutas',
+    tourIds: ['m3_trabajos_rutas'],
+    placeholder: true,
+  ),
+  TutorialModule(
+    id: 'm4',
+    number: 4,
+    title: 'Modelos y reglas',
+    tourIds: ['m4_modelos_reglas'],
+    placeholder: true,
+  ),
+  TutorialModule(
+    id: 'm5',
+    number: 5,
+    title: 'Lectura de resultados',
+    tourIds: ['m5_lectura_resultados'],
+    placeholder: true,
   ),
 ];

@@ -27,7 +27,8 @@ final depIn = GetIt.instance;
 TimeOfDay START_SCHEDULE = const TimeOfDay(hour: 8, minute: 0);
 TimeOfDay END_SCHEDULE = const TimeOfDay(hour: 17, minute: 0);
 
-Future<void> initDependencies(String workspace) async {
+Future<void> initDependencies(String workspace,
+    {bool seedExamples = true}) async {
   try {
     // Initialize the sqflite FFI loader for desktop platforms
     sqflite_ffi.sqfliteFfiInit();
@@ -37,7 +38,8 @@ Future<void> initDependencies(String workspace) async {
     //we also register the dispose method so it closes the connection
 
     //creating DAO's factory
-    final Factory daoFactory = await SqlLiteFactory.create(workspace);
+    final Factory daoFactory =
+        await SqlLiteFactory.create(workspace, seedExamples: seedExamples);
     //repositories
     final machineRepo = MachineRepositoryImpl(
       machineTypeDao: daoFactory.getMachineTypeDao(),

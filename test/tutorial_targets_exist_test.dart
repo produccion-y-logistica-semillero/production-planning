@@ -1,7 +1,7 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
-import 'package:production_planning/shared/tutorial/tutorial_tours.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 
 /// Every element a tour lights up must exist in the app (a TutorialTarget
 /// with that id, possibly built from a name or index) and every event it

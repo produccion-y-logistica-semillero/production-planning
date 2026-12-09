@@ -2,7 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:production_planning/shared/tutorial/tutorial_controller.dart';
 import 'package:production_planning/shared/tutorial/tutorial_layer.dart';
-import 'package:production_planning/shared/tutorial/tutorial_tours.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 
 /// A tiny screen with a button, a field and a counter, under the layer.
 class _Screen extends StatefulWidget {
@@ -152,9 +152,48 @@ void main() {
     expect(ended, isTrue);
   });
 
+  testWidgets('exercise step lists the mistakes and advances when right',
+      (tester) async {
+    await _pump(tester);
+    var done = false;
+    tutorial.onEnd = (finished) async => done = finished;
+    tutorial.start(TutorialTour(id: 't', title: 't', steps: [
+      TutorialStep(
+        chapter: 'c',
+        title: 'Ejercicio',
+        text: 'Crea la estación Mezcla.',
+        advance: TutorialAdvance.exercise,
+        blockOutside: false,
+        exercise: TutorialExercise(() async =>
+            done ? <String>[] : ['Falta la estación Mezcla']),
+      ),
+      const TutorialStep(
+        chapter: 'c',
+        title: 'Fin',
+        text: 'Listo',
+        advance: TutorialAdvance.button,
+      ),
+    ]));
+    await _settle(tester);
+
+    await tester.tap(find.text('Revisar'));
+    await _settle(tester);
+    expect(tutorial.index, 0);
+    expect(find.text('• Falta la estación Mezcla'), findsOneWidget);
+
+    done = true;
+    await tester.tap(find.text('Revisar'));
+    await _settle(tester);
+    expect(tutorial.index, 1);
+  });
+
   test('every tour step is well formed', () {
     for (final tour in kTours) {
-      expect(tour.steps.length, greaterThan(40), reason: tour.id);
+      // A short tutorial: few steps, it belongs to a module and it closes
+      // with its exercise.
+      expect(tour.steps.length, inInclusiveRange(4, 45), reason: tour.id);
+      expect(tour.moduleId, isNotEmpty, reason: tour.id);
+      expect(tour.exercise, isNotNull, reason: tour.id);
       for (final s in tour.steps) {
         final where = '${tour.id}: ${s.title}';
         switch (s.advance) {
@@ -167,6 +206,8 @@ void main() {
             expect(s.event, isNotNull, reason: where);
           case TutorialAdvance.button:
             break;
+          case TutorialAdvance.exercise:
+            expect(s.exercise, isNotNull, reason: where);
         }
       }
     }

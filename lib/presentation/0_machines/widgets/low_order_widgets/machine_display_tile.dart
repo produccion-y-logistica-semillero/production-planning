@@ -6,6 +6,7 @@ import 'package:production_planning/entities/machine_entity.dart';
 import 'package:production_planning/presentation/0_machines/bloc/machine_inactivities_cubit/machine_inactivities_cubit.dart';
 import 'package:production_planning/presentation/0_machines/bloc/machines_bloc/machine_bloc.dart';
 import 'package:production_planning/presentation/0_machines/widgets/low_order_widgets/machine_inactivities_dialog.dart';
+import 'package:production_planning/shared/machine_appearance.dart';
 import 'package:production_planning/shared/motion/motion.dart';
 
 
@@ -42,6 +43,10 @@ class MachineDisplayTile extends StatelessWidget {
       child: Row(
         mainAxisAlignment: MainAxisAlignment.spaceBetween,
         children: [
+          Padding(
+            padding: const EdgeInsets.only(right: 12),
+            child: _appearanceBadge(machine),
+          ),
           SizedBox(
             width: 300,
             child: Text(
@@ -102,6 +107,20 @@ class MachineDisplayTile extends StatelessWidget {
     );
   }
 
+
+  /// The machine's own icon and color, so two machines of one station are
+  /// told apart at a glance and not only by their name.
+  Widget _appearanceBadge(MachineEntity machine) {
+    final look = machineAppearance(machine.id);
+    return Tooltip(
+      message: machine.name,
+      child: CircleAvatar(
+        radius: 16,
+        backgroundColor: look.color,
+        child: Icon(look.icon, size: 18, color: Colors.white),
+      ),
+    );
+  }
 
   void _openInactivitiesDialog(BuildContext context) {
     final typeId = machine.machineTypeId;

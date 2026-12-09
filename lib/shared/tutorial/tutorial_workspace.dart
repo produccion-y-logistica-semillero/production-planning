@@ -7,6 +7,7 @@
 // touched, so a restart always comes back to the user's own workspace.
 import 'package:production_planning/shared/duration_input.dart';
 import 'package:production_planning/shared/tutorial/tutorial_controller.dart';
+import 'package:production_planning/shared/tutorial/tutorial_progress.dart';
 import 'package:production_planning/shared/workspace/workspace_session.dart';
 import 'package:production_planning/shared/workspace/workspace_store.dart';
 
@@ -26,11 +27,22 @@ Future<void> startGuidedTour(TutorialTour tour) async {
   if (!inTutorialWorkspace) {
     _returnWorkspace = await (await appWorkspaceStore()).currentName();
   }
-  await reopenWorkspace(kTutorialWorkspace, fresh: true);
+  // Without the example stations, routes and programs: while learning, the
+  // screens show only what the tutorial builds.
+  await reopenWorkspace(kTutorialWorkspace, fresh: true, seedExamples: false);
   // The tour asks for durations in minutes ("escribe 30"). Only the
   // tutorial workspace changes: the user's keeps its own format.
   await saveTimeFormat(TimeInputFormat.minutes);
-  tutorial.onEnd = (_) => leaveTutorialWorkspace();
+  // What the earlier tutorials would have built, so this one can skip it.
+  final setup = tour.setup;
+  if (setup != null) {
+    await setup();
+    appSession.value++; // rebuild the pages so they read it
+  }
+  tutorial.onEnd = (finished) async {
+    if (finished) await markTutorialDone(tour.id);
+    await leaveTutorialWorkspace();
+  };
   tutorial.start(tour);
 }
 

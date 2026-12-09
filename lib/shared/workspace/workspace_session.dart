@@ -50,8 +50,10 @@ Future<void> applyOpenWorkspacePreferences() async {
 }
 
 /// Opens [workspace] in place of the current one, without a restart.
-/// [fresh] deletes its database first (used by the tutorial).
-Future<void> reopenWorkspace(String workspace, {bool fresh = false}) async {
+/// [fresh] deletes its database first (used by the tutorial); with
+/// [seedExamples] false the new database is created without example data.
+Future<void> reopenWorkspace(String workspace,
+    {bool fresh = false, bool seedExamples = true}) async {
   appSwitching.value = true;
   try {
     // Let the old pages go away before their dependencies do.
@@ -59,7 +61,7 @@ Future<void> reopenWorkspace(String workspace, {bool fresh = false}) async {
     await depIn.reset();
     await SQLLiteDatabaseProvider.closeDatabaseConnection();
     if (fresh) await SQLLiteDatabaseProvider.deleteWorkspace(workspace);
-    await initDependencies(workspace);
+    await initDependencies(workspace, seedExamples: seedExamples);
     openWorkspaceName.value = workspace;
     await applyOpenWorkspacePreferences();
   } finally {

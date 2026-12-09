@@ -37,7 +37,40 @@ class SQLLiteDatabaseProvider {
   static String fileNameFor(String workspace) =>
       '${workspace.replaceAll(' ', '')}_v3.db';
 
-  static Future<Database> open(String workspace) async {
+  /// Tables holding the example data of a new workspace, children first so
+  /// no row is deleted while another still points at it. The catalogs
+  /// (STATUS, environments, dispatch_rules, types_x_rules) are not here: the
+  /// app needs them.
+  static const List<String> _exampleDataTables = [
+    'job_task_machine_times',
+    'job_preemption',
+    'jobs',
+    'orders',
+    'setup_times',
+    'MACHINE_INACTIVITIES',
+    'TaskDependency',
+    'tasks',
+    'sequences',
+    'MACHINES',
+    'MACHINE_TYPES',
+  ];
+
+  /// Empties the example stations, machines, routes and programs seeded by
+  /// onCreate. The guided tutorial uses it so its screens show only what the
+  /// user builds in it.
+  static Future<void> _clearExampleData(Database db) async {
+    final batch = db.batch();
+    for (final table in _exampleDataTables) {
+      batch.delete(table);
+    }
+    await batch.commit(noResult: true);
+  }
+
+  /// Opens (creating it if needed) the database of [workspace]. A new
+  /// database is seeded with example data unless [seedExamples] is false,
+  /// which leaves only the catalogs (used by the guided tutorial).
+  static Future<Database> open(String workspace,
+      {bool seedExamples = true}) async {
     final docsDir = await getApplicationSupportDirectory();
     final databasePath = docsDir.path;
     final path = join(databasePath, fileNameFor(workspace));
@@ -1376,6 +1409,7 @@ class SQLLiteDatabaseProvider {
         });
 
         await batch.commit(noResult: true);
+        if (!seedExamples) await _clearExampleData(db);
       },
       onUpgrade: (Database db, int oldVersion, int newVersion) async {
         // NOTE: migrations run in order from oldVersion up to newVersion.

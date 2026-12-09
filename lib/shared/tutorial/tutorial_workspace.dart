@@ -26,7 +26,9 @@ Future<void> startGuidedTour(TutorialTour tour) async {
   if (!inTutorialWorkspace) {
     _returnWorkspace = await (await appWorkspaceStore()).currentName();
   }
-  await reopenWorkspace(kTutorialWorkspace, fresh: true);
+  // Without the example stations, routes and programs: while learning, the
+  // screens show only what the tutorial builds.
+  await reopenWorkspace(kTutorialWorkspace, fresh: true, seedExamples: false);
   // The tour asks for durations in minutes ("escribe 30"). Only the
   // tutorial workspace changes: the user's keeps its own format.
   await saveTimeFormat(TimeInputFormat.minutes);

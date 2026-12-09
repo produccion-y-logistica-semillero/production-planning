@@ -41,8 +41,10 @@ class SqlLiteFactory implements Factory{
   MachineInactivityDaoSqllite? machineInactivityDaoSqllite;
 
   //static factory constructor to perform async operation
-  static Future<SqlLiteFactory> create(String wrkspace) async {
-    Database db = await SQLLiteDatabaseProvider.open(wrkspace);
+  static Future<SqlLiteFactory> create(String wrkspace,
+      {bool seedExamples = true}) async {
+    Database db =
+        await SQLLiteDatabaseProvider.open(wrkspace, seedExamples: seedExamples);
 
     return SqlLiteFactory(db);
   }

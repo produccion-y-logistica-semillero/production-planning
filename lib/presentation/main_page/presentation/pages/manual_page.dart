@@ -1,6 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:production_planning/shared/tutorial/tutorial_controller.dart';
-import 'package:production_planning/shared/tutorial/tutorial_tours.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 import 'package:production_planning/shared/tutorial/tutorial_workspace.dart';
 
 /// In-app user manual: two guided examples (one machine per station /

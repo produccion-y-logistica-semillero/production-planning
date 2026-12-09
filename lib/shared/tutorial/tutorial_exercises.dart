@@ -189,8 +189,13 @@ Future<List<String>> checkGanttOpen() async =>
 
 // ── Module 6 ────────────────────────────────────────────────────────────────
 
+const _needNewProgram = [
+  'Crea un programa nuevo, distinto del que hicimos juntos.'
+];
+
 /// 6.1: every job in the newest program uses the same one-station route.
 Future<List<String>> checkSingleMachineSystem() async {
+  if (await _programCount() < 2) return _needNewProgram;
   final routes = await _newestProgramRoutes();
   if (routes.length < 2) return const ['Crea un programa con al menos 2 trabajos.'];
   for (final id in routes.toSet()) {
@@ -209,6 +214,7 @@ Future<List<String>> checkSingleMachineSystem() async {
 
 /// 6.2: every job follows the same chained route.
 Future<List<String>> checkFlowShopSystem() async {
+  if (await _programCount() < 2) return _needNewProgram;
   final routes = await _newestProgramRoutes();
   if (routes.length < 3) return const ['Crea un programa con al menos 3 trabajos.'];
   if (routes.toSet().length != 1) {
@@ -222,6 +228,7 @@ Future<List<String>> checkFlowShopSystem() async {
 
 /// 6.3: jobs follow different chained routes.
 Future<List<String>> checkJobShopSystem() async {
+  if (await _programCount() < 2) return _needNewProgram;
   final routes = (await _newestProgramRoutes()).toSet();
   if (routes.length < 2) {
     return const ['Job shop: los trabajos deben seguir rutas distintas.'];
@@ -238,6 +245,7 @@ Future<List<String>> checkJobShopSystem() async {
 
 /// 6.4: jobs whose route has several stations and no arrows.
 Future<List<String>> checkOpenShopSystem() async {
+  if (await _programCount() < 2) return _needNewProgram;
   final routes = await _newestProgramRoutes();
   if (routes.length < 2) return const ['Crea un programa con al menos 2 trabajos.'];
   for (final id in routes.toSet()) {

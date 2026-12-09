@@ -391,6 +391,172 @@ final TutorialTour tourReadingResults = TutorialTour(
   ],
 );
 
+// ═════════════════════════════════════════════════════════════════════════
+// Module 6 · Work systems: everything learned, combined into each system
+// ═════════════════════════════════════════════════════════════════════════
+
+const _m6 = 'Módulo 6 · Sistemas de trabajo';
+
+const _panFlow = SeedRoute('Pan', ['Mezcla', 'Horno', 'Empaque']);
+
+final TutorialTour tourSingleMachineSystem = TutorialTour(
+  id: 'm6_single_machine',
+  moduleId: 'm6',
+  number: '6.1',
+  title: 'Single machine',
+  category: _m6,
+  icon: Icons.looks_one_outlined,
+  requires: const ['m5_lectura_resultados'],
+  environments: const ['Máquina única'],
+  blurb: 'Todos los trabajos pasan por una sola máquina.',
+  setup: () => seedWorkspace(
+      stations: const [SeedStation('Corte', ['Cortadora'])],
+      routes: const [SeedRoute('Corte simple', ['Corte'])]),
+  steps: [
+    infoStep(
+        'Single machine',
+        'Una sola máquina',
+        'En un single machine todos los trabajos se procesan en la misma '
+            'máquina y programar es decidir el orden. Ya tienes la estación '
+            'Corte y la ruta "Corte simple".'),
+    ...programSteps('Single machine', 'Corte simple', const [
+      JobSpec('Pedido A', '2', [('Corte', '30')]),
+      JobSpec('Pedido B', '1', [('Corte', '20')]),
+    ]),
+    infoStep(
+        'Single machine',
+        'El sistema detectado',
+        'La plataforma detectó un SINGLE MACHINE: una sola estación con una '
+            'sola máquina.',
+        target: 'order.card.latest'),
+    exerciseStep(
+        'Ejercicio',
+        'Ahora hazlo tú',
+        'Crea un programa nuevo con 3 trabajos en la ruta "Corte simple".',
+        exSingleMachineSystem),
+  ],
+);
+
+final TutorialTour tourFlowShopSystem = TutorialTour(
+  id: 'm6_flow_shop',
+  moduleId: 'm6',
+  number: '6.2',
+  title: 'Flow shop',
+  category: _m6,
+  icon: Icons.linear_scale,
+  requires: const ['m6_single_machine'],
+  environments: const ['Flow Shop'],
+  blurb: 'Todos los trabajos pasan por las máquinas en el mismo orden.',
+  setup: () => seedWorkspace(stations: _oneStation, routes: const [_panFlow]),
+  steps: [
+    infoStep(
+        'Flow shop',
+        'El mismo orden para todos',
+        'En un flow shop todos los trabajos pasan por las máquinas en el '
+            'mismo orden: aquí, Mezcla → Horno → Empaque. Ya tienes las '
+            'estaciones y la ruta "Pan".'),
+    ...programSteps('Flow shop', 'Pan', const [
+      JobSpec('Lote 1', '2',
+          [('Mezcla', '30'), ('Horno', '45'), ('Empaque', '15')]),
+      JobSpec('Lote 2', '1',
+          [('Mezcla', '20'), ('Horno', '45'), ('Empaque', '15')]),
+    ]),
+    infoStep(
+        'Flow shop',
+        'El sistema detectado',
+        'La plataforma detectó un FLOW SHOP: todos los trabajos siguen la '
+            'misma ruta y cada estación tiene una sola máquina.',
+        target: 'order.card.latest'),
+    exerciseStep(
+        'Ejercicio',
+        'Ahora hazlo tú',
+        'Crea un programa nuevo con 3 trabajos, todos en la ruta "Pan".',
+        exFlowShopSystem),
+  ],
+);
+
+final TutorialTour tourJobShopSystem = TutorialTour(
+  id: 'm6_job_shop',
+  moduleId: 'm6',
+  number: '6.3',
+  title: 'Job shop',
+  category: _m6,
+  icon: Icons.alt_route,
+  requires: const ['m6_flow_shop'],
+  environments: const ['Job Shop'],
+  blurb: 'Cada trabajo tiene su propia ruta.',
+  setup: () => seedWorkspace(
+      stations: _oneStation,
+      routes: const [_panFlow, SeedRoute('Horno y empaque', ['Horno', 'Empaque'])]),
+  steps: [
+    infoStep(
+        'Job shop',
+        'Cada trabajo, su ruta',
+        'En un job shop cada trabajo tiene su propia ruta: pasan por las '
+            'mismas máquinas, pero no todos por las mismas ni en el mismo '
+            'orden. Ya tienes las rutas "Pan" y "Horno y empaque".'),
+    ...programSteps('Job shop', 'Pan', const [
+      JobSpec('Lote 1', '2',
+          [('Mezcla', '30'), ('Horno', '45'), ('Empaque', '15')]),
+      JobSpec('Lote 2', '1', [('Horno', '25'), ('Empaque', '10')],
+          route: 'Horno y empaque'),
+    ]),
+    infoStep(
+        'Job shop',
+        'El sistema detectado',
+        'La plataforma detectó un JOB SHOP: los trabajos siguen rutas '
+            'distintas.',
+        target: 'order.card.latest'),
+    exerciseStep(
+        'Ejercicio',
+        'Ahora hazlo tú',
+        'Crea un programa nuevo con dos trabajos: uno en la ruta "Pan" y '
+            'otro en "Horno y empaque".',
+        exJobShopSystem),
+  ],
+);
+
+final TutorialTour tourOpenShopSystem = TutorialTour(
+  id: 'm6_open_shop',
+  moduleId: 'm6',
+  number: '6.4',
+  title: 'Open shop',
+  category: _m6,
+  icon: Icons.shuffle,
+  requires: const ['m6_job_shop'],
+  environments: const ['Open Shop'],
+  blurb: 'El orden de las operaciones de cada trabajo es libre y lo decide '
+      'el algoritmo.',
+  setup: () => seedWorkspace(
+      stations: _oneStation,
+      routes: const [SeedRoute('Pan libre', ['Mezcla', 'Horno', 'Empaque'], connected: false)]),
+  steps: [
+    infoStep(
+        'Open shop',
+        'Orden libre',
+        'En un open shop el orden de las operaciones de cada trabajo es '
+            'libre y lo decide el algoritmo. Ya tienes la ruta "Pan libre", '
+            'sin flechas entre sus estaciones.'),
+    ...programSteps('Open shop', 'Pan libre', const [
+      JobSpec('Lote 1', '2',
+          [('Mezcla', '30'), ('Horno', '45'), ('Empaque', '15')]),
+      JobSpec('Lote 2', '1',
+          [('Mezcla', '20'), ('Horno', '45'), ('Empaque', '15')]),
+    ]),
+    infoStep(
+        'Open shop',
+        'El sistema detectado',
+        'La plataforma detectó un OPEN SHOP: la ruta no tiene precedencias, '
+            'así que el orden de las operaciones es libre.',
+        target: 'order.card.latest'),
+    exerciseStep(
+        'Ejercicio',
+        'Ahora hazlo tú',
+        'Crea un programa nuevo con 2 trabajos en la ruta "Pan libre".',
+        exOpenShopSystem),
+  ],
+);
+
 /// Every tutorial of the path, in the order they are taken.
 final List<TutorialTour> kPathTours = [
   tourSingleMachine,
@@ -402,7 +568,14 @@ final List<TutorialTour> kPathTours = [
   tourJobsAndRoutes,
   tourModelsAndRules,
   tourReadingResults,
+  tourSingleMachineSystem,
+  tourFlowShopSystem,
+  tourJobShopSystem,
+  tourOpenShopSystem,
 ];
+
+/// The tutorials the manual offers (the whole path).
+final List<TutorialTour> kTours = kPathTours;
 
 /// The modules of the path (module 6 gathers what the earlier ones teach).
 const List<TutorialModule> kModules = [
@@ -446,5 +619,16 @@ const List<TutorialModule> kModules = [
     title: 'Lectura de resultados',
     tourIds: ['m5_lectura_resultados'],
     placeholder: true,
+  ),
+  TutorialModule(
+    id: 'm6',
+    number: 6,
+    title: 'Sistemas de trabajo',
+    tourIds: [
+      'm6_single_machine',
+      'm6_flow_shop',
+      'm6_job_shop',
+      'm6_open_shop',
+    ],
   ),
 ];

@@ -1,7 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:production_planning/presentation/main_page/presentation/provider/side_menu_provider.dart';
 import 'package:production_planning/shared/motion/motion.dart';
-import 'package:production_planning/shared/tutorial/tutorial_tours.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 import 'package:provider/provider.dart';
 
 /// First screen: what the platform does and a way into the guided manual.

@@ -8,13 +8,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:plugin_platform_interface/plugin_platform_interface.dart';
+import 'package:production_planning/core/data/db/sqllite_database_provider.dart';
 import 'package:production_planning/dependency_injection.dart';
 import 'package:production_planning/main.dart';
 import 'package:production_planning/presentation/main_page/presentation/pages/main_page.dart';
 import 'package:production_planning/presentation/main_page/presentation/provider/side_menu_provider.dart';
 import 'package:production_planning/shared/tutorial/tutorial_controller.dart';
 import 'package:production_planning/shared/tutorial/tutorial_layer.dart';
-import 'package:production_planning/shared/tutorial/tutorial_tours.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 import 'package:production_planning/shared/tutorial/tutorial_workspace.dart';
 import 'package:provider/provider.dart';
 
@@ -66,7 +67,7 @@ void main() {
     // Started from the manual's button.
     // Not awaited: settle() lets the database work finish while frames run.
     // ignore: unawaited_futures
-    startGuidedTour(flowShopTour);
+    startGuidedTour(tourSingleMachine);
     await settle(tester, rounds: 12);
     expect(inTutorialWorkspace, isTrue);
     expect(tutorial.active, isTrue);
@@ -81,7 +82,8 @@ void main() {
     await settle(tester, rounds: 2);
   });
 
-  testWidgets('Flow Shop tour: settings and the first station', (tester) async {
+  testWidgets('1.1 Una máquina sola: the first station and machine',
+      (tester) async {
     tester.view.physicalSize = const Size(1366, 900);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.reset);
@@ -94,7 +96,7 @@ void main() {
       ),
     ));
     await settle(tester);
-    tutorial.start(flowShopTour);
+    tutorial.start(tourSingleMachine);
     await settle(tester);
 
     Future<void> tapTarget(String id) async {
@@ -107,56 +109,6 @@ void main() {
       await settle(tester);
     }
 
-    String step() => tutorial.step!.title;
-
-    await next(); // welcome
-    expect(step(), 'Configuración');
-    await tapTarget('menu.config');
-    expect(step(), 'El horario de la planta');
-    await tapTarget('config.nav.horario');
-    expect(step(), 'Inicio y fin del turno');
-    await next();
-    expect(step(), 'Formato de tiempos');
-    await tapTarget('config.nav.formato');
-    expect(step(), 'Minutos u hh:mm:ss');
-    await next();
-    expect(step(), 'Cerrar la configuración');
-    await tapTarget('config.close');
-    expect(step(), 'Notación teórica');
-    await tapTarget('menu.notacion');
-    expect(step(), 'Estaciones de trabajo');
-    await tapTarget('menu/machines');
-    expect(step(), 'Notación de esta pantalla');
-    await next();
-
-    expect(step(), 'Nueva estación: Mezcla');
-    await tapTarget('machines.addStation');
-    expect(step(), 'Nombre de la estación');
-    await tester.enterText(
-        find.descendant(
-            of: find.byWidget(
-                tutorial.anchor('station.name')!.key.currentWidget!),
-            matching: find.byType(TextField)),
-        'Mezcla');
-    await settle(tester);
-    await tester.tap(find.text('Listo'));
-    await settle(tester);
-    expect(step(), 'Descripción (opcional)');
-    await tester.enterText(
-        find.descendant(
-            of: find.byWidget(
-                tutorial.anchor('station.desc')!.key.currentWidget!),
-            matching: find.byType(TextField)),
-        'Amasado');
-    await settle(tester);
-    await tester.tap(find.text('Listo'));
-    await settle(tester);
-    expect(step(), 'Agregar');
-    await tapTarget('station.add');
-    await settle(tester, rounds: 10);
-    // The station shows up in the list and the tour moves on by itself.
-    expect(step(), 'Nueva estación: Horno');
-
     Future<void> type(String id, String text) async {
       await tester.enterText(
           find.descendant(
@@ -168,32 +120,71 @@ void main() {
       await settle(tester);
     }
 
-    for (final s in ['Horno', 'Empaque']) {
-      expect(step(), 'Nueva estación: $s');
-      await tapTarget('machines.addStation');
-      await type('station.name', s);
-      await type('station.desc', 'x');
-      await tapTarget('station.add');
-      await settle(tester, rounds: 10);
-    }
+    String step() => tutorial.step!.title;
 
-    // First machine: the + of Mezcla opens the machine dialog.
-    expect(step(), 'Máquina para Mezcla');
-    await tapTarget('station.addMachine:Mezcla');
-    await type('machine.name', 'Mezcladora');
+    expect(step(), 'Una máquina, varios trabajos');
+    await next();
+    expect(step(), 'Estaciones de trabajo');
+    await tapTarget('menu/machines');
+
+    expect(step(), 'Nueva estación: Corte');
+    await tapTarget('machines.addStation');
+    expect(step(), 'Nombre de la estación');
+    await type('station.name', 'Corte');
+    expect(step(), 'Descripción (opcional)');
+    await type('station.desc', 'Corte de piezas');
+    expect(step(), 'Agregar');
+    await tapTarget('station.add');
+    await settle(tester, rounds: 10);
+    // The station shows up in the list and the tutorial moves on by itself.
+    expect(step(), 'Máquina para Corte');
+
+    await tapTarget('station.addMachine:Corte');
+    await type('machine.name', 'Cortadora');
     expect(step(), 'Disponible desde ahora');
     await tester.tap(find.text('Ahora'));
     await settle(tester);
-    expect(step(), 'Descansos automáticos');
-    await next();
-    await next(); // maintenance
     expect(step(), 'Agregar la máquina');
     await tapTarget('machine.add');
     await settle(tester, rounds: 10);
-    expect(step(), 'Máquina para Horno');
+    expect(step(), 'Rutas de proceso');
 
     tutorial.exit();
     await settle(tester, rounds: 2);
+    await tester.pumpWidget(const SizedBox());
+    await settle(tester, rounds: 2);
+  });
+
+  testWidgets('1.2 Con precedencias starts with its stations already created',
+      (tester) async {
+    tester.view.physicalSize = const Size(1366, 900);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
+
+    await tester.pumpWidget(const MyApp());
+    await settle(tester);
+
+    // ignore: unawaited_futures
+    startGuidedTour(tourWithPrecedences);
+    await settle(tester, rounds: 12);
+    expect(inTutorialWorkspace, isTrue);
+    expect(tutorial.step!.title, 'Qué es una precedencia');
+
+    // The workspace starts empty except for what the earlier tutorials built.
+    final db = SQLLiteDatabaseProvider.current!;
+    // Real database I/O does not advance in the test's fake-async zone.
+    Future<int> count(String table) async => (await tester.runAsync(
+            () => db.rawQuery('SELECT COUNT(*) AS c FROM $table')))!
+        .first['c'] as int;
+    expect(await count('MACHINE_TYPES'), 3);
+    expect(await count('MACHINES'), 3);
+    expect(await count('sequences'), 0);
+    expect(await count('orders'), 0);
+
+    tutorial.exit();
+    await settle(tester, rounds: 12);
+    expect(inTutorialWorkspace, isFalse);
+
     await tester.pumpWidget(const SizedBox());
     await settle(tester, rounds: 2);
   });

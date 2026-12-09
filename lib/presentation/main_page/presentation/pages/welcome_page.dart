@@ -80,15 +80,16 @@ class WelcomePage extends StatelessWidget {
                 runSpacing: 16,
                 alignment: WrapAlignment.center,
                 children: [
-                  // One card per example family, generated from the tours.
-                  for (int i = 0; i < kTours.length; i++)
-                    card(
-                      kTours[i].icon,
-                      'Ejemplo: ${kTours[i].category.toLowerCase()}',
-                      'Guiado paso a paso, sirve para ${kTours[i].environments.length} '
-                          'ambientes: ${kTours[i].environments.join(', ')}.',
-                      () => _open(context, '/manual', 4, arguments: i),
-                    ),
+                  // One card into the learning path (the phases of the tool
+                  // and its short tutorials, in order).
+                  card(
+                    Icons.school_outlined,
+                    'Ruta de tutoriales',
+                    'Empieza aquí: las fases de la herramienta y '
+                        '${kTours.length} tutoriales cortos, de una máquina '
+                        'a los sistemas de trabajo.',
+                    () => _open(context, '/manual', 4),
+                  ),
                   card(
                     Icons.functions,
                     'Notación teórica',

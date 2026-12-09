@@ -7,6 +7,7 @@
 // touched, so a restart always comes back to the user's own workspace.
 import 'package:production_planning/shared/duration_input.dart';
 import 'package:production_planning/shared/tutorial/tutorial_controller.dart';
+import 'package:production_planning/shared/tutorial/tutorial_progress.dart';
 import 'package:production_planning/shared/workspace/workspace_session.dart';
 import 'package:production_planning/shared/workspace/workspace_store.dart';
 
@@ -38,7 +39,10 @@ Future<void> startGuidedTour(TutorialTour tour) async {
     await setup();
     appSession.value++; // rebuild the pages so they read it
   }
-  tutorial.onEnd = (_) => leaveTutorialWorkspace();
+  tutorial.onEnd = (finished) async {
+    if (finished) await markTutorialDone(tour.id);
+    await leaveTutorialWorkspace();
+  };
   tutorial.start(tour);
 }
 

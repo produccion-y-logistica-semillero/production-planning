@@ -4,6 +4,7 @@ import 'package:production_planning/presentation/main_page/presentation/pages/ma
 import 'package:production_planning/presentation/main_page/presentation/pages/notation_glossary_page.dart';
 import 'package:production_planning/presentation/main_page/presentation/provider/side_menu_provider.dart';
 import 'package:production_planning/shared/notation.dart';
+import 'package:production_planning/shared/tutorial/tutorial_path.dart';
 import 'package:provider/provider.dart';
 
 Future<void> _pump(WidgetTester tester, Widget page) async {
@@ -50,16 +51,35 @@ void main() {
     });
   });
 
-  testWidgets('manual offers the two examples grouped by family',
+  testWidgets('manual shows the three phases and the path of short tutorials',
       (tester) async {
+    tester.view.physicalSize = const Size(1400, 4000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.reset);
     await _pump(tester, const ManualPage());
-    // Family headers: examples, not one tutorial per environment.
-    expect(find.text('Una máquina por estación'), findsOneWidget);
-    expect(find.text('Varias máquinas por estación'), findsOneWidget);
-    expect(find.text('Comenzar tutorial'), findsNWidgets(2));
-    // The environments each example also teaches are listed on the card.
-    expect(find.text('Open Shop'), findsOneWidget);
-    expect(find.text('Flexible Open Shop'), findsOneWidget);
+
+    // The overview comes first: the phases of the tool and its final goal.
+    expect(find.text('Cómo está organizada la herramienta'), findsOneWidget);
+    expect(find.text('1 · Configurar'), findsOneWidget);
+    expect(find.text('2 · Ejecutar los modelos'), findsOneWidget);
+    expect(find.text('3 · Leer los resultados'), findsOneWidget);
+    expect(find.textContaining('Objetivo final'), findsOneWidget);
+
+    // The path: modules 3 to 5 are drawn together as intermediate topics.
+    expect(find.text('Ruta de tutoriales'), findsOneWidget);
+    expect(find.text('Módulo 1'), findsOneWidget);
+    expect(find.text('Módulo 2'), findsOneWidget);
+    expect(find.text('Módulos 3 a 5'), findsOneWidget);
+    expect(find.text('Temas intermedios'), findsOneWidget);
+    expect(find.text('Módulo 6'), findsOneWidget);
+
+    // Every tutorial of the path can be started from the map.
+    for (final tour in kTours) {
+      final label =
+          tour.number.isEmpty ? tour.title : '${tour.number} ${tour.title}';
+      expect(find.text(label), findsOneWidget, reason: tour.id);
+    }
+    expect(find.text('6.4 Open shop'), findsOneWidget);
   });
 
   testWidgets('glossary search finds Johnson', (tester) async {
